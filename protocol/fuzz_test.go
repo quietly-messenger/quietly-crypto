@@ -44,3 +44,16 @@ func FuzzDecodeSealedBlob(f *testing.F) {
 		_, _ = DecodeSealedBlob(b)
 	})
 }
+
+// FuzzUnpad targets the padding framing decoder (TASK-001): no input may panic
+// or read out of bounds, and hostile frames must fail closed.
+func FuzzUnpad(f *testing.F) {
+	f.Add([]byte{0x00, 0x00, 0x00, 0x00})
+	f.Add([]byte{0x00, 0x00, 0x00, 0x05, 'h', 'e', 'l', 'l', 'o'})
+	f.Add([]byte{0xff, 0xff, 0xff, 0xff, 0x00, 0x00, 0x00, 0x00})
+	f.Add(make([]byte, 0))
+	f.Add(make([]byte, 340))
+	f.Fuzz(func(t *testing.T, b []byte) {
+		_, _ = Unpad(b)
+	})
+}

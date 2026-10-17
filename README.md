@@ -168,6 +168,8 @@ reassembles the protocol.
 | `quietly_seal_sender(…, inner, …)` | Seal a ratchet message for a recipient |
 | `quietly_open_sender(…, blob, …)` | Open a sealed blob → sender + inner |
 | `quietly_safety_number(userIDa, ikDHa, ikSiga, userIDb, ikDHb, ikSigb, …)` | Combined safety number |
+| `quietly_pad_payload(plaintext, plaintextLen, kind, out, outCap, outLen)` | Pad app content to a §16 size bucket (`kind`: 0 = normal, 1 = initial) |
+| `quietly_unpad_payload(padded, paddedLen, out, outCap, outLen)` | Reverse `quietly_pad_payload` |
 
 ### Request authentication (§5) and proof of work (§4)
 

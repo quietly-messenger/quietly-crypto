@@ -28,7 +28,7 @@ binding, additionally reaches the **client-only** protocol layer.
 | `cryptocore` | **shared** | Primitives: Ed25519, X25519, HKDF-SHA256, HMAC-SHA256, Argon2id, ChaCha20-Poly1305, XChaCha20-Poly1305, CSPRNG |
 | `identity` | **shared** | Device identity keys, prekey bundles, and their signatures (§2, §7) |
 | `auth` | **shared** | Request authentication: canonical string, sign, verify (§5) |
-| `protocol` | **client** | X3DH, Double Ratchet, sealed sender, and the frozen wire formats (§8–§10) |
+| `protocol` | **client** | X3DH, Double Ratchet, sealed sender, the frozen wire formats (§8–§10), and app-content size padding (§16) |
 | `pow` | **shared** | Proof-of-work solver + verifier (§4) |
 | `safety` | **shared** | Safety-number fingerprint derivation (§9.5) |
 | `ffi` | **client** | C ABI for `dart:ffi` — primitives plus the session layer (X3DH, Double Ratchet, sealed sender) behind opaque handles |
