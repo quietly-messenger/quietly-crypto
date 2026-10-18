@@ -50,6 +50,14 @@ type Session struct {
 
 	skipped    map[skippedKey][]byte // n -> derived key||nonce (44 bytes)
 	chainOrder [][X25519KeySize]byte // chains with skipped keys, oldest first
+
+	// peerIKDH/peerIKSig are the peer device's identity public keys
+	// (identity_key_dh / identity_key_sig), retained so the client can pin
+	// them and rebuild safety numbers after a restart (TASK-003 A1). They are
+	// public values, immutable after SetPeerIdentity, and travel with exported
+	// state.
+	peerIKDH  [X25519KeySize]byte
+	peerIKSig [X25519KeySize]byte
 }
 
 // NewInitiatorSession establishes the initiator's side of a session from the
@@ -104,6 +112,26 @@ func NewResponderSession(sk, ad []byte, spk *cryptocore.PreKey) (*Session, error
 		dhr:     nil,
 		skipped: make(map[skippedKey][]byte),
 	}, nil
+}
+
+// SetPeerIdentity records the peer device's identity public keys. It is called
+// once at session setup: by the initiator FFI path from the verified bundle,
+// by the responder path from the initial message's identity keys. The keys are
+// immutable afterwards and survive Export/Import byte-exact.
+func (s *Session) SetPeerIdentity(dh, sig [X25519KeySize]byte) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.peerIKDH = dh
+	s.peerIKSig = sig
+}
+
+// PeerIdentity returns the peer device's identity public keys as recorded by
+// SetPeerIdentity. Sessions that predate peer-identity retention (or were
+// imported from a blob without it) return zero values.
+func (s *Session) PeerIdentity() (dh, sig [X25519KeySize]byte) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.peerIKDH, s.peerIKSig
 }
 
 // Encrypt encrypts a plaintext under the current sending chain, advancing the
@@ -175,6 +203,8 @@ func (s *Session) commit(tmp *Session) {
 	s.pn = tmp.pn
 	s.skipped = tmp.skipped
 	s.chainOrder = tmp.chainOrder
+	s.peerIKDH = tmp.peerIKDH
+	s.peerIKSig = tmp.peerIKSig
 }
 
 func (s *Session) decrypt(h Header, ciphertext []byte) ([]byte, error) {
@@ -269,6 +299,9 @@ func (s *Session) clone() *Session {
 
 		skipped:    make(map[skippedKey][]byte, len(s.skipped)),
 		chainOrder: append([][X25519KeySize]byte(nil), s.chainOrder...),
+
+		peerIKDH:  s.peerIKDH,
+		peerIKSig: s.peerIKSig,
 	}
 	if s.dhs != nil {
 		c.dhs = &cryptocore.PreKey{

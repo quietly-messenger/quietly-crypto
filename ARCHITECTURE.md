@@ -28,7 +28,7 @@ binding, additionally reaches the **client-only** protocol layer.
 | `cryptocore` | **shared** | Primitives: Ed25519, X25519, HKDF-SHA256, HMAC-SHA256, Argon2id, ChaCha20-Poly1305, XChaCha20-Poly1305, CSPRNG |
 | `identity` | **shared** | Device identity keys, prekey bundles, and their signatures (§2, §7) |
 | `auth` | **shared** | Request authentication: canonical string, sign, verify (§5) |
-| `protocol` | **client** | X3DH, Double Ratchet, sealed sender, the frozen wire formats (§8–§10), and app-content size padding (§16) |
+| `protocol` | **client** | X3DH, Double Ratchet, sealed sender, the frozen wire formats (§8–§10), app-content size padding (§16), and session state export/import |
 | `pow` | **shared** | Proof-of-work solver + verifier (§4) |
 | `safety` | **shared** | Safety-number fingerprint derivation (§9.5) |
 | `ffi` | **client** | C ABI for `dart:ffi` — primitives plus the session layer (X3DH, Double Ratchet, sealed sender) behind opaque handles |
@@ -62,6 +62,19 @@ plaintext. All secret key material lives on the device; the `ffi` layer is the
 only bridge to the client, and it copies every input into Go-owned memory
 before use (Go's crypto caches may register weak pointers, which is only valid
 for Go heap allocations).
+
+## Session persistence
+
+Sessions live behind opaque handles in the FFI registry, but they are not
+trapped there: `quietly_session_export` serializes one — root key, ratchet
+state, skipped message keys, and the peer's identity keys — into a versioned,
+checksummed blob, and `quietly_session_import` restores it as an independent
+session. The registry cap (`sessionRegistryMax`) therefore remains an eviction
+policy for leaked handles, not a correctness limit: a client that exports
+after every mutating operation can always re-import a session it was evicted
+from, so no cap change is needed. The blob is not encrypted and holds secret
+key material; the client stores it only inside its encrypted database
+(`ffi/README.md`).
 
 ## Versioning
 

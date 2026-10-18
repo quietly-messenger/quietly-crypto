@@ -157,6 +157,9 @@ func initiatorSession(ik *protocol.IdentityKeys, bundle protocol.PreKeyBundle, p
 	if err != nil {
 		return nil, nil, err
 	}
+	// Retain the peer's identity keys so the client can pin them and derive a
+	// safety number even after a restart (TASK-003 A1).
+	s.SetPeerIdentity(fixed32(bundle.IdentityKeyDH), fixed32(bundle.IdentityKeySig))
 	h, ct, err := s.Encrypt(plaintext)
 	if err != nil {
 		// The session was fully established; do not hand its keys to the GC.
@@ -190,6 +193,10 @@ func responderSession(ik *protocol.IdentityKeys, spk, otpk *cryptocore.PreKey, i
 	if err != nil {
 		return nil, nil, err
 	}
+	// Retain the initiator's identity keys from the initial message, which
+	// X3DH already decoded and the AEAD tag already authenticated (TASK-003
+	// A1): without this a contact who wrote first has no pins or safety number.
+	s.SetPeerIdentity(msg.IdentityKeyDH, msg.IdentityKeySig)
 	pt, err := s.Decrypt(msg.Header, msg.Ciphertext)
 	if err != nil {
 		// Failed first decrypt: wipe the established session's keys.
@@ -351,6 +358,90 @@ func quietly_session_decrypt(handle C.uint64_t, msg *C.uchar, msgLen C.int, out 
 //export quietly_session_free
 func quietly_session_free(handle C.uint64_t) {
 	sessions.remove(uint64(handle))
+}
+
+// quietly_session_export serializes the session into an opaque, versioned,
+// self-contained blob written to out (TASK-003 A2). It neither frees nor
+// mutates the session. Returns 0 on success, -1 on error (unknown handle,
+// buffer too small, or a session too large to persist — the latter only after
+// adversarial out-of-order delivery; see protocol.Export).
+//
+//export quietly_session_export
+func quietly_session_export(handle C.uint64_t, out *C.uchar, outCap C.int, outLen *C.int) C.int {
+	s := sessions.get(uint64(handle))
+	if s == nil {
+		return -1
+	}
+	blob, err := s.Export()
+	if err != nil {
+		return -1
+	}
+	return writeOut(out, outCap, outLen, blob)
+}
+
+// quietly_session_import validates an exported blob and returns a new,
+// independent session handle, or 0 on ANY validation failure. It never panics
+// on garbage. The caller may wipe its copy of the blob as soon as this returns;
+// the copied input buffer inside this call is wiped either way (TASK-003 A2).
+//
+//export quietly_session_import
+func quietly_session_import(blob *C.uchar, blobLen C.int) C.uint64_t {
+	n := int(blobLen)
+	if n <= 0 || n > protocol.SessionExportMaxBytes() {
+		return 0
+	}
+	buf, ok := copyIn(blob, n)
+	if !ok {
+		return 0
+	}
+	defer wipeBytes(buf)
+	s, err := protocol.ImportSession(buf)
+	if err != nil {
+		return 0
+	}
+	return C.uint64_t(sessions.add(s))
+}
+
+// quietly_session_peer_identity writes the peer device's identity public keys
+// (identity_key_dh, identity_key_sig) recorded on the session, 32 bytes into
+// each out buffer. Returns 0 on success, -1 on unknown handle. Works for
+// sessions created by both initiate and respond.
+//
+//export quietly_session_peer_identity
+func quietly_session_peer_identity(handle C.uint64_t, outIKDH32, outIKSig32 *C.uchar) C.int {
+	s := sessions.get(uint64(handle))
+	if s == nil {
+		return -1
+	}
+	dh, sig := s.PeerIdentity()
+	dst, ok := outView(outIKDH32, len(dh))
+	if !ok {
+		return -1
+	}
+	copy(dst, dh[:])
+	dst, ok = outView(outIKSig32, len(sig))
+	if !ok {
+		return -1
+	}
+	copy(dst, sig[:])
+	return 0
+}
+
+// quietly_session_export_max_bytes returns the fixed upper bound on an
+// exported session blob, so the caller can allocate one output buffer (and
+// reject oversized imports) up front. Never changes for a given library
+// version (TASK-003 A2).
+//
+//export quietly_session_export_max_bytes
+func quietly_session_export_max_bytes() C.int {
+	return C.int(protocol.SessionExportMaxBytes())
+}
+
+// wipeBytes zeroes a byte slice holding imported session material.
+func wipeBytes(b []byte) {
+	for i := range b {
+		b[i] = 0
+	}
 }
 
 // quietly_bundle_verify checks a prekey bundle's identity-binding and

@@ -161,6 +161,10 @@ reassembles the protocol.
 | `quietly_session_respond(keys, spk, otpk, initial, …) → handle` | Establish as responder; writes the first plaintext |
 | `quietly_session_encrypt(handle, plaintext, …)` | Encrypt → normal-message wire bytes |
 | `quietly_session_decrypt(handle, msg, …)` | Decrypt a normal-message wire frame |
+| `quietly_session_export(handle, out, outCap, outLen)` | Serialize the session (incl. skipped keys + peer identity) into an opaque blob |
+| `quietly_session_import(blob, blobLen) → handle` | Validate a blob and create an independent session; `0` on any failure |
+| `quietly_session_peer_identity(handle, outIKDH32, outIKSig32)` | Write the peer device's identity public keys (both roles) |
+| `quietly_session_export_max_bytes()` | Fixed upper bound on an export blob, for one-shot buffer allocation |
 | `quietly_session_free(handle)` | Release a session (wipes keys; safe to call twice) |
 | `quietly_bundle_verify(ikSig, ikDH, binding, spkID, spk, spkSig)` | Verify a bundle's signatures |
 | `quietly_identity_binding_sign(sigPriv, dhPub, out)` | Sign the identity binding |
@@ -196,6 +200,15 @@ Calls against one handle are serialized by the library: `quietly_session_free`
 and registry eviction wait for an in-flight encrypt/decrypt on the same handle
 before wiping it, so releasing a handle from another thread cannot tear a live
 operation. Different handles are independent.
+
+Sessions are **persistable** (TASK-003 P1): after every operation that mutates
+a session (`initiate`/`respond`/`encrypt`/`decrypt`) the client exports it with
+`quietly_session_export`, stores the blob only inside its encrypted database,
+and re-imports with `quietly_session_import` when the session is needed again
+(for example after an app restart or a registry eviction). The registry cap is
+therefore an eviction policy, not a correctness limit. The blob is checksummed
+but **not encrypted** — it contains secret key material, so confidentiality is
+the client's job. Details and exact failure semantics: `ffi/README.md`.
 
 ## Security notes
 

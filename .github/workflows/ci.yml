@@ -26,10 +26,10 @@ jobs:
         run: go vet ./...
       - name: Test (race)
         run: go test -race ./...
-      - name: Fuzz smoke test (wire decoders + padding)
+      - name: Fuzz smoke test (wire decoders + padding + session import)
         run: |
           set -e
-          for f in FuzzDecodeHeader FuzzDecodeNormalMessage FuzzDecodeInitialMessage FuzzDecodeSealedPayload FuzzDecodeSealedBlob FuzzUnpad; do
+          for f in FuzzDecodeHeader FuzzDecodeNormalMessage FuzzDecodeInitialMessage FuzzDecodeSealedPayload FuzzDecodeSealedBlob FuzzUnpad FuzzSessionImport; do
             echo "== $f"
             go test ./protocol -run '^$' -fuzz "$f" -fuzztime 10s
           done
