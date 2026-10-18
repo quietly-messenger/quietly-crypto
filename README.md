@@ -72,15 +72,19 @@ make build-linux      # dist/libquietly_crypto.so
 make build-windows    # dist/quietly_crypto.dll (amd64, via mingw-w64)
 make build-windows-arm64
 make build-darwin     # .dylib (needs osxcross; normally run on a Mac)
+make build-android    # all three Android ABIs → dist/android/ (needs the NDK)
+make android-check    # verify the Android artifacts (ELF, 16 KB pages, symbols)
 make all              # linux + windows
 
 make test             # go test -race ./...
 make vet              # go vet ./...
 make fmt              # gofmt
-make clean            # remove dist/
+make clean            # remove dist/ (including dist/android)
 ```
 
 Each build emits both the library and a generated C header (`libquietly_crypto.h` or `quietly_crypto.h`) into `dist/`.
+
+Android builds use the pinned NDK **r28c (`28.2.13676358`, API 26)** — recorded as `NDK_VERSION` in the Makefile and discovered through `ANDROID_NDK_HOME` (or the newest install under `$ANDROID_HOME/ndk`). `make build-android` produces `dist/android/{arm64-v8a,armeabi-v7a,x86_64}/libquietly_crypto.so`, a shared `libquietly_crypto.h`, and a `COMMIT` file (`git rev-parse HEAD`). CI builds and verifies the same three ABIs and uploads them with the commit SHA; `make android-check` is the permanent check for the 16 KB page alignment Play requires for targetSdk 35+. See `ffi/README.md` for the Flutter consumption contract.
 
 ### Building without make
 

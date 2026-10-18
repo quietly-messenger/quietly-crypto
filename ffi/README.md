@@ -62,7 +62,53 @@ session-handle layer and the persistence contract the client is built against.
 ```sh
 make build        # host OS → dist/
 make all          # linux + windows
+make build-android  # all three Android ABIs → dist/android/ (needs the NDK)
+make android-check  # verify the Android artifacts
+make android        # alias for build-android
 ```
 
 The generated header (`dist/libquietly_crypto.h`) carries the exact
 prototypes; see the repository `README.md` for every other function.
+
+### Android (TASK-004 R1)
+
+`make build-android` cross-compiles with the Android NDK — pinned to **r28c
+(`28.2.13676358`), API 26** (`NDK_VERSION` in the Makefile; CI installs exactly
+this version) — and produces:
+
+```
+dist/android/
+  libquietly_crypto.h              # the generated header (shared)
+  COMMIT                           # `git rev-parse HEAD` of the built commit
+  arm64-v8a/libquietly_crypto.so
+  armeabi-v7a/libquietly_crypto.so
+  x86_64/libquietly_crypto.so
+```
+
+`make android-check` is the machine verification, run on every build in CI:
+each library is an ELF shared object of the right class and machine, every
+`LOAD` segment is 16 KB aligned (`Align 0x4000`), the dynamic export surface
+matches the generated header exactly, and the header/COMMIT files exist.
+
+**Why 16 KB:** Play requires 16 KB page support for apps targeting
+targetSdk 35+ (and 16 KB devices are shipping). For a `c-shared` library this
+is an ELF property — the maximum page size the linker assumes — not a code
+change; Go 1.26's runtime is ready (`go.mod`), and the Makefile passes
+`-extldflags=-Wl,-z,max-page-size=16384`. Without the flag the binary links
+mis-aligned and is silently wrong on 16 KB devices, which is exactly what
+`android-check` catches.
+
+**Consumption contract (Flutter/Dart):**
+
+- Artifacts are consumed from a known commit: there are no versioned releases,
+  so record `COMMIT` in the client repo (or vendor the artifacts) alongside the
+  copy you ship.
+- Copy each `libquietly_crypto.so` into the app's
+  `android/app/src/main/jniLibs/<abi>/` directory (Flutter packages all three
+  ABIs automatically) and load it with
+  `DynamicLibrary.open('libquietly_crypto.so')`.
+- At startup, call `quietly_version` and compare it with the version the
+  client was built against; a mismatch means a stale artifact.
+- Session persistence: re-export after **every** session-mutating call — see
+  the client contract above (cross-linked deliberately: the Android artifacts
+  and the export contract ship together).

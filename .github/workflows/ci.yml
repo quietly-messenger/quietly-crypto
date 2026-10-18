@@ -84,3 +84,38 @@ jobs:
           name: shared-libraries
           path: dist/
           if-no-files-found: error
+
+  # R1 (TASK-004): the Flutter client links these artifacts, so the Android
+  # build is verified like a release — pinned NDK, 16 KB page alignment, and
+  # the export surface — and uploaded with the commit SHA. Never let the page
+  # alignment regress silently: `android-check` fails the job if it does.
+  android:
+    runs-on: ubuntu-latest
+    env:
+      NDK_VERSION: 28.2.13676358
+    steps:
+      - uses: actions/checkout@v4
+      - name: Set up Go
+        uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+          cache: true
+      - name: Install Android NDK (pinned r28c)
+        run: |
+          export ANDROID_HOME="${ANDROID_HOME:-/usr/local/lib/android/sdk}"
+          sdkmanager="$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager"
+          yes | "$sdkmanager" --install "ndk;$NDK_VERSION"
+      - name: Build Android shared libraries (all three ABIs)
+        run: |
+          export ANDROID_HOME="${ANDROID_HOME:-/usr/local/lib/android/sdk}"
+          make build-android
+      - name: Verify Android artifacts (ELF class, 16 KB pages, symbols)
+        run: |
+          export ANDROID_HOME="${ANDROID_HOME:-/usr/local/lib/android/sdk}"
+          make android-check
+      - name: Upload Android shared libraries
+        uses: actions/upload-artifact@v4
+        with:
+          name: android-shared-libraries-${{ github.sha }}
+          path: dist/android/
+          if-no-files-found: error
