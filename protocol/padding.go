@@ -69,16 +69,21 @@ func PadToBucket(payload []byte, kindOverhead int, buckets []int) ([]byte, error
 }
 
 // Unpad reverses PadToBucket, returning the original payload. It fails closed
-// — never panics — on a truncated frame, an impossible declared length, or a
-// non-zero padding tail.
+// — never panics, on any word size — on a truncated frame, an impossible
+// declared length, or a non-zero padding tail.
 func Unpad(padded []byte) ([]byte, error) {
 	if len(padded) < paddingFrameLen {
 		return nil, fmt.Errorf("padding: frame of %d bytes is too short", len(padded))
 	}
-	n := int(binary.BigEndian.Uint32(padded[0:4]))
-	if n > len(padded)-paddingFrameLen {
-		return nil, fmt.Errorf("padding: declared length %d exceeds the %d available bytes", n, len(padded)-paddingFrameLen)
+	// Compare in unsigned space: on 32-bit platforms int(raw) for raw >= 2^31
+	// is negative, which would slip past a signed guard and panic on the
+	// slice below (audit F-29).
+	raw := binary.BigEndian.Uint32(padded[0:4])
+	avail := len(padded) - paddingFrameLen
+	if uint64(raw) > uint64(avail) {
+		return nil, fmt.Errorf("padding: declared length %d exceeds the %d available bytes", raw, avail)
 	}
+	n := int(raw) // safe: raw <= avail, and avail fits in int on every target
 	for _, b := range padded[4+n:] {
 		if b != 0 {
 			return nil, fmt.Errorf("padding: non-zero padding byte 0x%02x", b)

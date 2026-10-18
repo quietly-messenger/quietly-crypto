@@ -26,13 +26,44 @@ jobs:
         run: go vet ./...
       - name: Test (race)
         run: go test -race ./...
-      - name: Fuzz smoke test (wire decoders)
+      - name: Fuzz smoke test (wire decoders + padding)
         run: |
           set -e
-          for f in FuzzDecodeHeader FuzzDecodeNormalMessage FuzzDecodeInitialMessage FuzzDecodeSealedPayload FuzzDecodeSealedBlob; do
+          for f in FuzzDecodeHeader FuzzDecodeNormalMessage FuzzDecodeInitialMessage FuzzDecodeSealedPayload FuzzDecodeSealedBlob FuzzUnpad; do
             echo "== $f"
             go test ./protocol -run '^$' -fuzz "$f" -fuzztime 10s
           done
+
+  # The audit's F-29 (Unpad int truncation on 32-bit) was invisible to the
+  # amd64-only suite: build/vet the whole tree for arm/386 and, when qemu-user
+  # is available, run the cgo-free test suites under emulation.
+  compat32:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Set up Go
+        uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+          cache: true
+      - name: Build for 32-bit targets
+        run: |
+          GOARCH=arm go build ./...
+          GOARCH=386 go build ./...
+      - name: Vet cgo-free packages for 32-bit targets
+        run: |
+          GOARCH=arm go vet ./auth ./cryptocore ./identity ./pow ./protocol ./quietly ./safety
+          GOARCH=386 go vet ./auth ./cryptocore ./identity ./pow ./protocol ./quietly ./safety
+      - name: Install qemu-user (best effort)
+        run: sudo apt-get update && sudo apt-get install -y qemu-user || echo "qemu-user unavailable"
+      - name: Test 32-bit targets under qemu
+        run: |
+          if command -v qemu-arm >/dev/null && command -v qemu-i386 >/dev/null; then
+            GOARCH=arm go test -count=1 -exec=qemu-arm ./auth/ ./cryptocore/ ./identity/ ./pow/ ./protocol/ ./quietly/ ./safety/
+            GOARCH=386 go test -count=1 -exec=qemu-i386 ./auth/ ./cryptocore/ ./identity/ ./pow/ ./protocol/ ./quietly/ ./safety/
+          else
+            echo "qemu-user not available; 32-bit build+vet above still cover the compile-time class"
+          fi
 
   build:
     runs-on: ubuntu-latest

@@ -107,6 +107,9 @@ func TestUnpadHostile(t *testing.T) {
 		{0x00, 0x00, 0x00, 0x01},       // declares 1 byte, none present
 		{0x00, 0x00, 0x00, 0x05, 0x61}, // declares 5, has 1
 		{0xff, 0xff, 0xff, 0xff, 0x61, 0x00, 0x00, 0x00}, // huge declared length
+		// 2^31 declares a length whose int conversion is negative on 32-bit
+		// platforms; must fail closed there instead of panicking (audit F-29).
+		{0x80, 0x00, 0x00, 0x00, 0x61, 0x62},
 	}
 	for _, b := range bad {
 		if _, err := Unpad(b); err == nil {
