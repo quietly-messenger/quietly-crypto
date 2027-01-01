@@ -41,13 +41,28 @@ func authBodyHash(body []byte) []byte {
 	return []byte(auth.BodyHash(body))
 }
 
-// powSolveNonce bounds difficulty before solving so a caller cannot trigger an
-// unbounded search.
+// maxSolveDifficulty caps the difficulty the client will try to solve.
+//
+// Security (audit L7): the difficulty comes from the server's unauthenticated
+// GET /v1/accounts/pow-params. pow.Solve has no iteration limit, so accepting
+// anything up to pow.MaxDifficulty (256) let a hostile or misconfigured server
+// pin the calling thread forever. 32 leading zero bits is ~4.3e9 expected
+// hashes — far above any sane registration cost (the default is 20) — and the
+// search is additionally bounded by an explicit nonce budget.
+const maxSolveDifficulty = 32
+
+// maxSolveNonce bounds the search itself: 2^40 attempts is ~256x the expected
+// work at maxSolveDifficulty, so an honest difficulty is practically always
+// solved while a pathological one terminates.
+const maxSolveNonce = 1 << 40
+
+// powSolveNonce bounds difficulty and the nonce search so a caller (or the
+// server that chose the difficulty) cannot trigger an unbounded search.
 func powSolveNonce(username string, timestampMS int64, difficulty int) (uint64, bool) {
-	if difficulty < 0 || difficulty > pow.MaxDifficulty {
+	if difficulty < 0 || difficulty > maxSolveDifficulty {
 		return 0, false
 	}
-	return pow.Solve(username, timestampMS, difficulty), true
+	return pow.SolveLimit(username, timestampMS, difficulty, maxSolveNonce)
 }
 
 // quietly_auth_body_hash writes the §5.1 body hash of body[0:bodyLen] — 64

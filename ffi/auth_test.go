@@ -74,7 +74,7 @@ func TestPowSolveNonce(t *testing.T) {
 	if !pow.Verify("alice", ts, nonce, 10) {
 		t.Fatal("solved nonce does not verify")
 	}
-	if _, ok := powSolveNonce("alice", ts, pow.MaxDifficulty+1); ok {
+	if _, ok := powSolveNonce("alice", ts, maxSolveDifficulty+1); ok {
 		t.Fatal("out-of-range difficulty accepted")
 	}
 	if _, ok := powSolveNonce("alice", ts, -1); ok {

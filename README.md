@@ -158,7 +158,8 @@ reassembles the protocol.
 | Function | Description |
 |---|---|
 | `quietly_session_initiate(keys, bundle, plaintext, …) → handle` | Establish as initiator; writes the initial message |
-| `quietly_session_respond(keys, spk, otpk, initial, …) → handle` | Establish as responder; writes the first plaintext |
+| `quietly_session_respond(keys, spk, otpk, expectedIKDH, expectedIKSig, initial, …) → handle` | Establish as responder; writes the first plaintext. Fails unless the initial message carries exactly the expected (registered) identity keys of the claimed sender |
+| `quietly_initial_message_identity(initial, …, outIKDH32, outIKSig32, outSPKID, outOTPKID)` | Parse an initial message's (untrusted) initiator keys and prekey ids, without key agreement |
 | `quietly_session_encrypt(handle, plaintext, …)` | Encrypt → normal-message wire bytes |
 | `quietly_session_decrypt(handle, msg, …)` | Decrypt a normal-message wire frame |
 | `quietly_session_free(handle)` | Release a session (wipes keys; safe to call twice) |
@@ -179,7 +180,7 @@ reassembles the protocol.
 | `quietly_auth_body_hash(body, bodyLen, out)` | 64 hex chars: `SHA-256(body)` |
 | `quietly_auth_canonical_string(method, path, ts, nonce, body, out, outCap, outLen)` | The §5.1 canonical request string |
 | `quietly_auth_sign_request(priv64, method, path, ts, nonce, body, out64)` | Raw Ed25519 signature over the canonical string |
-| `quietly_pow_solve(username, ts, difficulty, outNonce)` | Solve the §4 proof of work |
+| `quietly_pow_solve(username, ts, difficulty, outNonce)` | Solve the §4 proof of work (refuses difficulty above 32; the search is bounded) |
 | `quietly_pow_verify(username, timestampMS, nonce, difficulty)` | Verify a proof of work |
 
 ### Session lifecycle (client contract)
@@ -191,6 +192,27 @@ second responder session for the same peer forks the ratchet and strands
 everything the first session produces (PROTOCOL.md §8.3). The session registry
 holds at most 1024 live sessions; the oldest is evicted (and wiped) beyond
 that, and handles are opaque and randomly masked.
+
+**Verify the sender before responding.** The sealed-sender layer does not
+authenticate the sender (PROTOCOL.md §10.4): `sender_user_id` and
+`sender_device_id` are whatever the sealer wrote. For an initial message:
+
+1. `quietly_open_sender` → claimed sender + inner bytes.
+2. `quietly_initial_message_identity` → the initiator keys the message carries
+   and the prekey ids it used.
+3. Resolve the claimed sender device's registered `identity_key_dh` /
+   `identity_key_sig` (directory lookup, then your TOFU pin store).
+4. `quietly_session_respond(..., expectedIKDH, expectedIKSig, ...)` — it fails
+   if the message carries any other keys. If the directory keys differ from a
+   pinned contact's keys, surface an identity change and do not establish the
+   session silently.
+
+**Replay of initial messages.** A server can redeliver an initial message
+under a new envelope `id`. If it used no one-time prekey, or the one-time
+prekey is still retained for the §7.2.1 idempotency window, it will decrypt
+again. Keep a set of `SHA-256(EK_A)` (bytes 66..98 of the initial message) for
+every accepted initial message, for at least `spk_rotation_days +
+spk_grace_days`, and drop repeats before calling `quietly_session_respond`.
 
 Calls against one handle are serialized by the library: `quietly_session_free`
 and registry eviction wait for an in-flight encrypt/decrypt on the same handle

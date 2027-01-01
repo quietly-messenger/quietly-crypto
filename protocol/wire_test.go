@@ -268,3 +268,22 @@ func TestRejectsWrongVersion(t *testing.T) {
 		t.Fatal("expected error for wrong version")
 	}
 }
+
+func TestMatchesInitiatorIdentity(t *testing.T) {
+	var m InitialMessage
+	for i := range m.IdentityKeyDH {
+		m.IdentityKeyDH[i] = 1
+		m.IdentityKeySig[i] = 2
+	}
+	dh, sig := m.IdentityKeyDH[:], m.IdentityKeySig[:]
+	if !m.MatchesInitiatorIdentity(dh, sig) {
+		t.Fatal("exact keys rejected")
+	}
+	other := make([]byte, 32)
+	if m.MatchesInitiatorIdentity(other, sig) || m.MatchesInitiatorIdentity(dh, other) {
+		t.Fatal("one substituted key accepted")
+	}
+	if m.MatchesInitiatorIdentity(nil, nil) || m.MatchesInitiatorIdentity(dh[:31], sig) {
+		t.Fatal("short or missing keys accepted")
+	}
+}

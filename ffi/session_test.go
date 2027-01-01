@@ -39,7 +39,7 @@ func TestSessionHelpersEndToEnd(t *testing.T) {
 	if err != nil {
 		t.Fatalf("open initial: %v", err)
 	}
-	bobS, firstPT, err := responderSession(ikB, spkB, otpkB, payload0.Inner)
+	bobS, firstPT, err := responderSession(ikB, spkB, otpkB, payload0.Inner, ikA.DHPub, ikA.SigPub)
 	if err != nil {
 		t.Fatalf("responderSession: %v", err)
 	}
