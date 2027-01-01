@@ -234,7 +234,7 @@ func TestMisuse(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := e.Update(data(11)); err == nil {
+	if _, err := e.Update(data(11)); err != ErrLength {
 		t.Error("more bytes than announced accepted")
 	}
 	if _, _, err := e.Finish(); err == nil {
@@ -244,7 +244,7 @@ func TestMisuse(t *testing.T) {
 	if _, err := e.Update(data(9)); err != nil {
 		t.Fatal(err)
 	}
-	if _, _, err := e.Finish(); err == nil {
+	if _, _, err := e.Finish(); err != ErrLength {
 		t.Error("fewer bytes than announced accepted")
 	}
 	if _, err := NewDecryptor(data(31), data(32), 1); err == nil {
@@ -260,6 +260,38 @@ func TestMisuse(t *testing.T) {
 	}
 	if _, err := d.Update(nil); err == nil {
 		t.Error("update after the end")
+	}
+
+	// After a bad chunk, the right one does not help any more.
+	bad := bytes.Clone(obj)
+	bad[0]++
+	d, _ = NewDecryptor(key, digest, 10)
+	if _, err := d.Update(bad); err != ErrCorrupt {
+		t.Errorf("bad chunk: %v", err)
+	}
+	if _, err := d.Update(obj); err == nil {
+		t.Error("a decryptor goes on after a bad chunk")
+	}
+}
+
+func TestClose(t *testing.T) {
+	e, _, _ := NewEncryptor(1000)
+	if _, err := e.Update(data(1000)); err != nil {
+		t.Fatal(err)
+	}
+	buf := e.buf
+	e.Close()
+	e.Close()
+	if !bytes.Equal(buf, make([]byte, len(buf))) {
+		t.Error("the plaintext was not wiped")
+	}
+	if _, err := e.Update(nil); err == nil {
+		t.Error("encryptor used after Close")
+	}
+	d, _ := NewDecryptor(data(32), data(32), 1)
+	d.Close()
+	if _, err := d.Update(nil); err == nil {
+		t.Error("decryptor used after Close")
 	}
 }
 
