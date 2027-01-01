@@ -236,3 +236,8 @@ func quietly_v2_attachment_finish(in *C.uchar, inLen C.int, out *C.uchar, outCap
 func quietly_v2_attachment_free(in *C.uchar, inLen C.int, out *C.uchar, outCap C.int, outLen *C.int) C.int {
 	return callV2("attachment_free", in, inLen, out, outCap, outLen)
 }
+
+//export quietly_v2_session_mark
+func quietly_v2_session_mark(in *C.uchar, inLen C.int, out *C.uchar, outCap C.int, outLen *C.int) C.int {
+	return callV2("session_mark", in, inLen, out, outCap, outLen)
+}

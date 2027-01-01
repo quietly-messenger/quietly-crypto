@@ -44,6 +44,7 @@ func (a *Args) self() *self {
 		a.bad = true
 		return nil
 	}
+	a.keys = append(a.keys, keys)
 	return &self{keys: keys, Self: &session.Self{
 		UserID: account.UserID(b[1:17]), DeviceID: binary.BigEndian.Uint16(b[17:]), Ident: account.DeviceIdent(b[19:51]), IDK: keys.IDK,
 	}}
@@ -243,7 +244,8 @@ func listFirst(a *Args) ([][]byte, error) {
 // listNext makes the list after current: some devices go, some come, and one is
 // the primary. It serves linking, removing, refreshing, a restore and a reset.
 func listNext(a *Args) ([][]byte, error) {
-	code, raw, issued, add, remove, primary := a.recoveryCode(), a.Bytes(), a.u64(), a.List(), a.List(), a.u16()
+	code, curKey, raw, sig := a.recoveryCode(), a.Fixed(account.PublicKeySize), a.Bytes(), a.Bytes()
+	issued, add, remove, primary := a.u64(), a.List(), a.List(), a.u16()
 	gone := map[uint16]bool{}
 	for _, r := range remove {
 		if len(r) != 2 {
@@ -255,9 +257,12 @@ func listNext(a *Args) ([][]byte, error) {
 	if err := a.done(); err != nil {
 		return nil, err
 	}
-	cur, err := account.ParseList(raw)
+	// The new signature vouches for every device that stays. So the list that
+	// we build on is verified here, and not only by a caller who may forget it:
+	// a server could otherwise add a device and have us sign it.
+	cur, err := account.VerifyList(curKey, raw, sig)
 	if err != nil {
-		return nil, errArgument
+		return nil, err
 	}
 	for id := range gone {
 		if !cur.Has(id) {
@@ -285,6 +290,16 @@ func listNext(a *Args) ([][]byte, error) {
 		next.Entries[i].Primary = next.Entries[i].DeviceID == primary
 	}
 	if cur.CheckNext(&next) != nil {
+		return nil, errArgument
+	}
+	key, err := account.KeyFromRecoveryCode(code)
+	if err != nil {
+		return nil, err
+	}
+	defer key.Wipe()
+	// Another key than the one that signed the current list: that is a reset,
+	// which leaves nothing but one new device (§3.6).
+	if !bytes.Equal(key.PublicKey(), curKey) && (len(next.Entries) != 1 || cur.Has(next.Entries[0].DeviceID)) {
 		return nil, errArgument
 	}
 	return signList(code, &next)
@@ -405,7 +420,6 @@ func prekeysNew(a *Args) ([][]byte, error) {
 	if err := a.done(); err != nil {
 		return nil, err
 	}
-	defer self.keys.Wipe()
 	if count > account.MaxOneTimePrekeys || spkID == 0 || otpkID == 0 || otpkID+uint32(count) < otpkID {
 		return nil, errArgument
 	}
@@ -452,7 +466,6 @@ func requestSign(a *Args) ([][]byte, error) {
 	if err := a.done(); err != nil {
 		return nil, err
 	}
-	defer self.keys.Wipe()
 	nonce, err := account.NewRequestNonce()
 	if err != nil {
 		return nil, err

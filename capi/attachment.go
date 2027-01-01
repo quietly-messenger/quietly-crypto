@@ -62,7 +62,7 @@ func addStream(s *stream) (uint64, error) {
 	streams.Lock()
 	defer streams.Unlock()
 	if len(streams.m) >= maxStreams {
-		return 0, errArgument
+		return 0, errBusy
 	}
 	for {
 		var b [8]byte
@@ -74,6 +74,17 @@ func addStream(s *stream) (uint64, error) {
 			streams.m[h] = s
 			return h, nil
 		}
+	}
+}
+
+// close wipes what a stream holds. It waits for a call that is still running.
+func (s *stream) close() {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.enc != nil {
+		s.enc.Close()
+	} else {
+		s.dec.Close()
 	}
 }
 
@@ -123,22 +134,35 @@ func attachmentDecrypt(a *Args) ([][]byte, error) {
 	return [][]byte{u64(h)}, err
 }
 
+// attachmentUpdate frees the handle when it fails, because the stream is of no
+// use then. Otherwise a few corrupt objects would use up all handles.
 func attachmentUpdate(a *Args) ([][]byte, error) {
+	if len(a.fields) != 2 || len(a.fields[0]) != 8 {
+		return nil, errArgument
+	}
+	h := binary.BigEndian.Uint64(a.fields[0])
 	s, data := a.stream(false), a.Bytes()
 	if err := a.done(); err != nil {
 		return nil, err
 	}
+	out, err := s.update(data)
+	if err != nil {
+		streams.Lock()
+		delete(streams.m, h)
+		streams.Unlock()
+		s.close()
+		return nil, err
+	}
+	return [][]byte{out}, nil
+}
+
+func (s *stream) update(data []byte) ([]byte, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if s.enc != nil {
-		out, err := s.enc.Update(data)
-		if err != nil {
-			return nil, errArgument // more bytes than announced
-		}
-		return [][]byte{out}, nil
+		return s.enc.Update(data)
 	}
-	out, err := s.dec.Update(data)
-	return [][]byte{out}, err
+	return s.dec.Update(data)
 }
 
 // attachmentFinish ends a stream and frees its handle, whatever the result.
@@ -147,12 +171,13 @@ func attachmentFinish(a *Args) ([][]byte, error) {
 	if err := a.done(); err != nil {
 		return nil, err
 	}
+	defer s.close()
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if s.enc != nil {
 		rest, digest, err := s.enc.Finish()
 		if err != nil {
-			return nil, errArgument // fewer bytes than announced
+			return nil, err
 		}
 		return [][]byte{rest, digest}, nil
 	}
@@ -167,12 +192,17 @@ func attachmentFree(a *Args) ([][]byte, error) {
 	if err := a.done(); err != nil {
 		return nil, err
 	}
+	var gone []*stream
 	streams.Lock()
-	defer streams.Unlock()
-	if h == 0 {
-		clear(streams.m) // the app locks
-	} else {
-		delete(streams.m, h)
+	for at, s := range streams.m {
+		if at == h || h == 0 { // 0: the app locks
+			gone = append(gone, s)
+			delete(streams.m, at)
+		}
+	}
+	streams.Unlock()
+	for _, s := range gone {
+		s.close()
 	}
 	return nil, nil
 }

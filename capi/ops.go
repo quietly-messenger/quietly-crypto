@@ -1,6 +1,6 @@
 package capi
 
-// Ops are the functions of the C interface by name. ffi/README.md describes
+// Ops are the functions of the C interface by name. ffi/V2.md describes
 // their fields, and a test compares the two.
 var Ops = map[string]Op{
 	"code_new":    codeNew,
@@ -33,6 +33,7 @@ var Ops = map[string]Op{
 	"session_open":     sessionOpen,
 	"session_bucket":   sessionBucket,
 	"session_info":     sessionInfo,
+	"session_mark":     sessionMark,
 	"session_choose":   sessionChoose,
 	"envelope_open":    envelopeOpen,
 	"answer_due":       answerDue,

@@ -58,11 +58,14 @@ const (
 	CodeWrongIdentity = -26 // first message from another device identity (§5.3)
 	CodeUnanswered    = -27 // nobody answered in 24 hours: start a new session
 	CodeTooLong       = -28 // content does not fit into a message
-	CodeState         = -29 // stored session is damaged: start a new session
+	CodeReceiveOnly   = -34 // this session must not send: start a new session
+	CodeState         = -29 // something the client stored is damaged
 
 	// Attachments.
 	CodeCorrupt  = -30 // the object is not the one the pointer describes
 	CodeTooLarge = -31 // the file is too large
+	CodeLength   = -32 // the file has another length than announced
+	CodeBusy     = -33 // maxStreams attachments are open
 
 	// Codes and proof of work.
 	CodeTyping = -40 // a typed code has an error
@@ -76,6 +79,10 @@ var codes = []struct {
 	{errArgument, CodeArgument},
 	{errTyping, CodeTyping},
 	{errState, CodeState},
+	{errBusy, CodeBusy},
+	{account.ErrPinned, CodeState},
+	{session.ErrReceiveOnly, CodeReceiveOnly},
+	{attachment.ErrLength, CodeLength},
 	{account.ErrSignature, CodeSignature},
 	{account.ErrSuite, CodeSuite},
 	{account.ErrKeyChain, CodeKeyChain},
@@ -103,6 +110,7 @@ var (
 	errArgument = errors.New("capi: malformed argument")
 	errTyping   = errors.New("capi: typing error in a code")
 	errState    = errors.New("capi: damaged state")
+	errBusy     = errors.New("capi: too many open attachments")
 )
 
 func codeOf(err error) int {
@@ -152,6 +160,7 @@ func call(name string, in []byte, outCap int) (out []byte, code int) {
 		return nil, CodeArgument
 	}
 	a := &Args{}
+	defer a.wipe()
 	if a.fields, ok = Unpack(in); !ok {
 		return nil, CodeArgument
 	}
@@ -213,6 +222,13 @@ func Unpack(b []byte) ([][]byte, bool) {
 type Args struct {
 	fields [][]byte
 	bad    bool
+	keys   []interface{ Wipe() } // parsed from the input, wiped after the call
+}
+
+func (a *Args) wipe() {
+	for _, k := range a.keys {
+		k.Wipe()
+	}
 }
 
 // Bytes returns the next field as it is.
