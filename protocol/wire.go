@@ -1,6 +1,7 @@
 package protocol
 
 import (
+	"crypto/subtle"
 	"encoding/binary"
 	"fmt"
 )
@@ -229,4 +230,26 @@ func errTooShort(what string, want, got int) error {
 
 func errVersion(v byte) error {
 	return fmt.Errorf("unsupported version byte 0x%02x (want 0x%02x)", v, VersionByte)
+}
+
+// MatchesInitiatorIdentity reports whether the initiator identity keys carried
+// in an initial message (IK_A_dh, IK_A_sig) are exactly the keys registered for
+// the sender that the sealed layer claims (PROTOCOL.md §10.4).
+//
+// Security: the sealed-sender layer does not authenticate the sender (§10.4),
+// and the initial message carries no identity-binding signature, so IK_A_sig is
+// not cryptographically tied to IK_A_dh. X3DH only proves that the initiator
+// holds the private half of the IK_A_dh *it sent*. Without this check an
+// attacker can open a session that claims any sender_user_id, with its own
+// IK_A_dh and even the victim's real IK_A_sig, and X3DH plus the first decrypt
+// succeed. Responders MUST compare both keys against the claimed sender's
+// registered keys (from the directory, pinned by TOFU) before establishing.
+// The comparison is constant-time.
+func (m InitialMessage) MatchesInitiatorIdentity(expectedDH, expectedSig []byte) bool {
+	if len(expectedDH) != X25519KeySize || len(expectedSig) != 32 {
+		return false
+	}
+	dhOK := subtle.ConstantTimeCompare(m.IdentityKeyDH[:], expectedDH)
+	sigOK := subtle.ConstantTimeCompare(m.IdentityKeySig[:], expectedSig)
+	return dhOK&sigOK == 1
 }

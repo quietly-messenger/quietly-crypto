@@ -8,6 +8,8 @@ import "C"
 
 import (
 	"encoding/binary"
+	"errors"
+	"fmt"
 	"sync"
 	"time"
 
@@ -175,12 +177,27 @@ func initiatorSession(ik *protocol.IdentityKeys, bundle protocol.PreKeyBundle, p
 	return s, initial, nil
 }
 
+// errInitiatorIdentity is returned when an initial message carries identity
+// keys other than the ones the caller expects for the claimed sender.
+var errInitiatorIdentity = errors.New("initial message: initiator identity keys do not match the claimed sender")
+
 // responderSession runs X3DH respond and decrypts the first message, returning
 // the session and the first plaintext.
-func responderSession(ik *protocol.IdentityKeys, spk, otpk *cryptocore.PreKey, initial []byte) (*protocol.Session, []byte, error) {
+//
+// Security (audit H1): the sealed-sender layer does not authenticate the
+// sender, so the claimed sender_user_id/sender_device_id are attacker-chosen.
+// X3DH on its own only proves possession of whatever IK_A_dh the message
+// carries. The caller therefore passes the identity keys registered (and
+// pinned) for the claimed sender, and the session is refused before any key
+// agreement if the initial message names different keys. There is deliberately
+// no way to skip this check: a missing expected key is an error.
+func responderSession(ik *protocol.IdentityKeys, spk, otpk *cryptocore.PreKey, initial, expectedIKDH, expectedIKSig []byte) (*protocol.Session, []byte, error) {
 	msg, err := protocol.DecodeInitialMessage(initial)
 	if err != nil {
 		return nil, nil, err
+	}
+	if !msg.MatchesInitiatorIdentity(expectedIKDH, expectedIKSig) {
+		return nil, nil, errInitiatorIdentity
 	}
 	sk, ad, err := protocol.X3DHRespond(ik, spk, otpk, msg.IdentityKeyDH[:], msg.IdentityKeySig[:], msg.EphemeralKey[:])
 	if err != nil {
@@ -197,6 +214,25 @@ func responderSession(ik *protocol.IdentityKeys, spk, otpk *cryptocore.PreKey, i
 		return nil, nil, err
 	}
 	return s, pt, nil
+}
+
+// responderPreKeys builds the responder's signed and optional one-time prekeys
+// from raw halves, checking that each public key really belongs to its private
+// key (audit I-3). A mismatched pair would otherwise surface only as an opaque
+// decryption failure, or silently put the wrong public key into session state.
+func responderPreKeys(spkPriv, spkPub, otpkPriv, otpkPub []byte) (spk, otpk *cryptocore.PreKey, err error) {
+	spk, err = cryptocore.NewPreKey(spkPub, spkPriv)
+	if err != nil {
+		return nil, nil, fmt.Errorf("signed prekey: %w", err)
+	}
+	if otpkPriv == nil && otpkPub == nil {
+		return spk, nil, nil
+	}
+	otpk, err = cryptocore.NewPreKey(otpkPub, otpkPriv)
+	if err != nil {
+		return nil, nil, fmt.Errorf("one-time prekey: %w", err)
+	}
+	return spk, otpk, nil
 }
 
 // quietly_session_initiate establishes the initiator side of a session from
@@ -258,10 +294,22 @@ func quietly_session_initiate(
 // received initial message. The first message's plaintext is written to out.
 // Returns 0 on error.
 //
+// expectedIKDH (32 bytes) and expectedIKSig (32 bytes) are REQUIRED: they are
+// the identity keys registered for the sender named in the sealed payload
+// (look them up in the directory / the TOFU pin store, e.g. after calling
+// quietly_initial_message_identity). The call fails if the initial message
+// carries any other keys (PROTOCOL.md §10.4, audit H1). If the claimed sender
+// presents keys that differ from the pinned ones, treat it as an identity
+// change and do not establish a session without the user's explicit consent.
+//
+// otpkPriv/otpkPub are both NULL when the initial message used no one-time
+// prekey; supplying only one of them is an error.
+//
 //export quietly_session_respond
 func quietly_session_respond(
 	ikDHPriv, ikDHPub, ikSigPub, ikSigPriv *C.uchar,
 	spkPriv, spkPub, otpkPriv, otpkPub *C.uchar,
+	expectedIKDH, expectedIKSig *C.uchar,
 	initial *C.uchar, initialLen C.int,
 	out *C.uchar, outCap C.int, outLen *C.int,
 ) C.uint64_t {
@@ -271,19 +319,17 @@ func quietly_session_respond(
 		SigPub:  mustIn(ikSigPub, 32),
 		SigPriv: mustIn(ikSigPriv, 64),
 	}
-	spkPrivB := mustIn(spkPriv, 32)
-	spkPubB := mustIn(spkPub, 32)
-	if ik.DHPriv == nil || spkPrivB == nil || spkPubB == nil {
+	if ik.DHPriv == nil {
 		return 0
 	}
-	spk := &cryptocore.PreKey{PublicKey: spkPubB, PrivateKey: spkPrivB}
-
-	var otpk *cryptocore.PreKey
-	if otpkPrivB := mustIn(otpkPriv, 32); otpkPrivB != nil {
-		otpk = &cryptocore.PreKey{
-			PublicKey:  mustIn(otpkPub, 32),
-			PrivateKey: otpkPrivB,
-		}
+	expDH := mustIn(expectedIKDH, 32)
+	expSig := mustIn(expectedIKSig, 32)
+	if expDH == nil || expSig == nil {
+		return 0
+	}
+	spk, otpk, err := responderPreKeys(mustIn(spkPriv, 32), mustIn(spkPub, 32), mustIn(otpkPriv, 32), mustIn(otpkPub, 32))
+	if err != nil {
+		return 0
 	}
 
 	msgBytes, ok := copyIn(initial, int(initialLen))
@@ -291,7 +337,7 @@ func quietly_session_respond(
 		return 0
 	}
 
-	s, pt, err := responderSession(ik, spk, otpk, msgBytes)
+	s, pt, err := responderSession(ik, spk, otpk, msgBytes, expDH, expSig)
 	if err != nil {
 		return 0
 	}
@@ -300,6 +346,46 @@ func quietly_session_respond(
 		return 0
 	}
 	return C.uint64_t(sessions.add(s))
+}
+
+// quietly_initial_message_identity parses an initial message (the inner bytes
+// returned by quietly_open_sender for msg_type 0x01) and writes the initiator's
+// identity keys and the prekey ids it references, without doing any key
+// agreement. Use it to look up the claimed sender's registered keys and to pick
+// the signed / one-time prekey before calling quietly_session_respond.
+// The keys returned here are UNTRUSTED until compared with the directory.
+// Returns 0 on success, -1 on a malformed message.
+//
+//export quietly_initial_message_identity
+func quietly_initial_message_identity(
+	initial *C.uchar, initialLen C.int,
+	outIKDH32, outIKSig32 *C.uchar,
+	outSPKID, outOTPKID *C.uint32_t,
+) C.int {
+	msgBytes, ok := copyIn(initial, int(initialLen))
+	if !ok {
+		return -1
+	}
+	msg, err := protocol.DecodeInitialMessage(msgBytes)
+	if err != nil {
+		return -1
+	}
+	if outSPKID == nil || outOTPKID == nil {
+		return -1
+	}
+	dh, ok := outView(outIKDH32, 32)
+	if !ok {
+		return -1
+	}
+	sig, ok := outView(outIKSig32, 32)
+	if !ok {
+		return -1
+	}
+	copy(dh, msg.IdentityKeyDH[:])
+	copy(sig, msg.IdentityKeySig[:])
+	*outSPKID = C.uint32_t(msg.SignedPreKeyID)
+	*outOTPKID = C.uint32_t(msg.OneTimePreKeyID)
+	return 0
 }
 
 // quietly_session_encrypt encrypts a plaintext under the session, returning the

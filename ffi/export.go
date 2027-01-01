@@ -29,6 +29,17 @@
 //     envelope — a second responder session for the same peer forks the
 //     ratchet and strands the first (PROTOCOL.md §8.3). The registry holds at
 //     most 1024 live sessions; the oldest is evicted (and wiped) beyond that.
+//   - Sender authenticity: the sealed-sender layer does not authenticate the
+//     sender. `quietly_session_respond` therefore requires the identity keys
+//     registered for the claimed sender and refuses any initial message that
+//     carries different ones (PROTOCOL.md §10.4). Read the claimed keys with
+//     `quietly_initial_message_identity`, resolve the expected ones from the
+//     directory / TOFU pin store, and treat a mismatch with a pinned contact as
+//     an identity change, never as a routine new session.
+//   - Replay: an initial message that used no one-time prekey (or whose
+//     one-time prekey is still retained for the §7.2.1 window) can be replayed
+//     by the server. Remember SHA-256(EK_A) of every accepted initial message
+//     for at least spk_rotation_days + spk_grace_days and drop repeats.
 //   - Concurrency: calls against one handle are serialized by the library —
 //     `quietly_session_free` and registry eviction wait for an in-flight
 //     encrypt/decrypt on the same handle before wiping it. Different handles
