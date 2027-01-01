@@ -28,6 +28,11 @@ binding, additionally reaches the **client-only** protocol layer.
 | `cryptocore` | **shared** | Primitives: Ed25519, X25519, HKDF-SHA256, HMAC-SHA256, Argon2id, ChaCha20-Poly1305, XChaCha20-Poly1305, CSPRNG |
 | `identity` | **shared** | Device identity keys, prekey bundles, and their signatures (§2, §7) |
 | `auth` | **shared** | Request authentication: canonical string, sign, verify (§5) |
+| `account` | **shared** | v2: account key, recovery code, device records and lists, resets, prekeys, safety number, request signatures |
+| `attachment` | **shared** | v2: attachment encryption (client), object sizes (`ValidObjectSize`, `PartSize`, server) |
+| `session` | **client** | v2: hybrid handshake, ratchet, sealed sender, padding |
+| `link` | **client** | v2: linking a second device |
+| `capi` | **client** | v2: the C interface without cgo, see `ffi/V2.md` |
 | `protocol` | **client** | X3DH, Double Ratchet, sealed sender, the frozen wire formats (§8–§10), app-content size padding (§16), and session state export/import |
 | `pow` | **shared** | Proof-of-work solver + verifier (§4) |
 | `safety` | **shared** | Safety-number fingerprint derivation (§9.5) |

@@ -26,6 +26,7 @@ import (
 	"github.com/quietly-messenger/quietly-crypto/account"
 	"github.com/quietly-messenger/quietly-crypto/attachment"
 	"github.com/quietly-messenger/quietly-crypto/cryptocore"
+	"github.com/quietly-messenger/quietly-crypto/link"
 	"github.com/quietly-messenger/quietly-crypto/pow"
 	"github.com/quietly-messenger/quietly-crypto/session"
 )
@@ -67,6 +68,10 @@ const (
 	// Codes and proof of work.
 	CodeTyping = -40 // a typed code has an error
 	CodeWork   = -41 // the difficulty is out of range or no solution was found
+
+	// Linking.
+	CodeOtherServer = -50 // the link code is for another server
+	CodeUsed        = -51 // a step taken twice or too early: cancel the linking
 )
 
 var codes = []struct {
@@ -76,6 +81,9 @@ var codes = []struct {
 	{errArgument, CodeArgument},
 	{errTyping, CodeTyping},
 	{errState, CodeState},
+	{link.ErrState, CodeState},
+	{link.ErrUsed, CodeUsed},
+	{link.ErrOtherServer, CodeOtherServer},
 	{account.ErrSignature, CodeSignature},
 	{account.ErrSuite, CodeSuite},
 	{account.ErrKeyChain, CodeKeyChain},

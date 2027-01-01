@@ -196,12 +196,15 @@ func selfNew(a *Args) ([][]byte, error) {
 	if err != nil {
 		return nil, err
 	}
-	ident := account.NewDeviceIdent(fp, r.DeviceID, account.RecordHash(record))
+	return [][]byte{packSelf(r.UserID, r.DeviceID, account.NewDeviceIdent(fp, r.DeviceID, account.RecordHash(record)), kb)}, nil
+}
+
+func packSelf(id account.UserID, deviceID uint16, ident account.DeviceIdent, keys []byte) []byte {
 	b := append(make([]byte, 0, selfSize), selfMagic)
-	b = append(b, r.UserID[:]...)
-	b = binary.BigEndian.AppendUint16(b, r.DeviceID)
+	b = append(b, id[:]...)
+	b = binary.BigEndian.AppendUint16(b, deviceID)
 	b = append(b, ident[:]...)
-	return [][]byte{append(b, kb...)}, nil
+	return append(b, keys...)
 }
 
 func signList(code []byte, l *account.List) ([][]byte, error) {
@@ -355,13 +358,19 @@ func deleteVerify(a *Args) ([][]byte, error) {
 
 func (a *Args) identityQuery() *account.IdentityQuery {
 	q := &account.IdentityQuery{
-		UserID: a.id(), Host: a.string(), Username: a.string(), PinnedKey: a.Optional(), PinnedList: a.Optional(), Key: a.Bytes(),
+		UserID: a.id(), Host: a.string(), Username: a.string(), PinnedKey: a.Optional(), PinnedList: a.Optional(),
 	}
+	a.answer(q)
+	return q
+}
+
+// answer reads what the server says about an account.
+func (a *Args) answer(q *account.IdentityQuery) {
+	q.Key = a.Bytes()
 	a.records(2, func(r *Args) {
 		q.Resets = append(q.Resets, account.SignedReset{Statement: r.Bytes(), Signature: r.Bytes()})
 	})
 	q.List, q.ListSig, q.Records = a.Bytes(), a.Bytes(), a.List()
-	return q
 }
 
 func identityFields(id *account.Identity, raw []byte) [][]byte {

@@ -430,12 +430,60 @@ func testAttachments(t *testing.T) {
 	}
 }
 
+func testLink(t *testing.T) {
+	a := newUser(t, "alice")
+	host := []byte("q.example.org")
+	keys := do(t, "device_new")[0]
+	n := do(t, "link_offer_new", keys, []byte("Denys's laptop"), host)
+	qr, offer := n[2], n[1]
+	if !bytes.Equal(do(t, "link_code_read", qr, host)[0], n[3]) {
+		t.Error("link id")
+	}
+	want(t, string(do(t, "link_offer_open", qr, host, offer)[0]), "Denys's laptop")
+	p := do(t, "link_hello_new", qr, offer, a.id, a.aik, []byte("alice"), host)
+	n2 := do(t, "link_hello_open", n[0], p[1])
+	if !bytes.Equal(n2[2], a.id) || !bytes.Equal(n2[3], a.aik) || string(n2[4]) != "alice" {
+		t.Error("account in the hello")
+	}
+	for name, tc := range map[string]struct {
+		code int
+		op   string
+		in   [][]byte
+	}{
+		"record before the reveal": {CodeUsed, "link_record", [][]byte{p[0], u16(2), u64(now)}},
+		"second hello":             {CodeUsed, "link_hello_open", [][]byte{n2[0], p[1]}},
+		"other server":             {CodeOtherServer, "link_code_read", [][]byte{qr, []byte("other.example.org")}},
+		"safety code scanned":      {CodeRefused, "link_code_read", [][]byte{append([]byte{2}, make([]byte, 64)...), host}},
+		"state of the other side":  {CodeState, "link_reveal_open", [][]byte{n[0], n2[5]}},
+		"wrong reveal":             {CodeRefused, "link_reveal_open", [][]byte{p[0], make([]byte, 32)}},
+	} {
+		if _, code := try(tc.op, tc.in...); code != tc.code {
+			t.Errorf("%s: code %d, want %d", name, code, tc.code)
+		}
+	}
+	p2 := do(t, "link_reveal_open", p[0], n2[5])
+	if !bytes.Equal(p2[1], n2[1]) || len(p2[1]) != 6 {
+		t.Errorf("digits %s and %s", p2[1], n2[1])
+	}
+	rec := do(t, "link_record", p2[0], u16(2), u64(now))[0]
+	l := do(t, "list_next", a.code, a.list, u64(now+1), Pack(rec), nil, u16(1))
+	want(t, string(do(t, "link_grant_open", n2[0], do(t, "link_grant_new", p2[0], []byte("{}"))[0])[0]), "{}")
+	f := do(t, "link_finish", keys, n2[0], a.aik, nil, l[0], l[1], Pack(a.record, rec))
+	if num(f[2]) != 2 || !bytes.Equal(f[1], rec) || !bytes.Equal(f[0], do(t, "self_new", keys, a.aik, rec)[0]) {
+		t.Error("link_finish")
+	}
+	if _, code := try("link_finish", keys, n2[0], a.aik, nil, a.list, a.listSig, Pack(a.record)); code != CodeRefused {
+		t.Errorf("finish with a list without this device: %d", code)
+	}
+}
+
 // TestInterface runs every function and then compares them with the tables in
 // ffi/V2.md and with the exports in ffi/v2.go.
 func TestInterface(t *testing.T) {
 	t.Run("account", testAccount)
 	t.Run("messages", testMessages)
 	t.Run("attachments", testAttachments)
+	t.Run("link", testLink)
 	doc, err := os.ReadFile("../ffi/V2.md")
 	if err != nil {
 		t.Fatal(err)
@@ -445,7 +493,7 @@ func TestInterface(t *testing.T) {
 		t.Fatal(err)
 	}
 	documented := map[string][2]int{}
-	for _, m := range regexp.MustCompile("(?m)^\\| `([a-z_]+)` \\|([^|]*)\\|([^|]*)\\|$").FindAllStringSubmatch(string(doc), -1) {
+	for _, m := range regexp.MustCompile("(?m)^\\| `([a-z_]+)` \\|([^|]*)\\|([^|]*)\\|$").FindAllStringSubmatch(regexp.MustCompile(`(?m)\| [NP] \|`).ReplaceAllString(string(doc), "|"), -1) {
 		n := func(s string) int {
 			if strings.TrimSpace(s) == "" {
 				return 0

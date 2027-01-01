@@ -41,6 +41,7 @@ jobs:
           go test ./session -run '^$' -fuzz FuzzPayload -fuzztime 20s -fuzzminimizetime 20x
           go test ./session -run '^$' -fuzz FuzzImport -fuzztime 20s -fuzzminimizetime 20x
           go test ./capi -run '^$' -fuzz FuzzCall -fuzztime 20s -fuzzminimizetime 20x
+          go test ./link -run '^$' -fuzz FuzzImport -fuzztime 10s -fuzzminimizetime 20x
 
   # The known answers of protocol v2, recomputed by a second implementation that
   # shares no code with the library.

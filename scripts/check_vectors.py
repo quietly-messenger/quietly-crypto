@@ -338,8 +338,33 @@ def check_sessions():
         check_session(a, b, s)
 
 
+def check_link():
+    v = load("link/testdata/vectors.json")
+    lk, keys = Hybrid(b64(v["lk_priv"]), 768), b64(v["device_keys"])
+    link_id, secret, hello, reveal = (b64(v[k]) for k in ("link_id", "link_secret", "hello", "reveal"))
+    name, user, host = (v[k].encode() for k in ("device_name", "username", "host"))
+    offer = (b"\2\1" + lk.pub + Composite(keys[:64]).pub + Hybrid(keys[64:], 768).pub
+             + sha(reveal) + bytes([len(name)]) + name)
+    same("link offer", offer, b64(v["offer"]))
+    offer_hash = LH("quietly/2 link-offer", link_id + offer)
+    same("link code", b"\2" + link_id + secret + offer_hash + bytes([len(host)]) + host, b64(v["code"]))
+    e_pub, ct, nonce, sealed = hello[:32], hello[32:1120], hello[1120:1144], hello[1144:]
+    k = KDF(lk.kem.decapsulate(ct) + dh(lk.x, e_pub) + secret, Z32, "quietly/2 link-grant",
+            sha(e_pub + ct + lk.pub + offer_hash), 64)
+    same("link hello", xchacha_open(k[:32], nonce, sealed, offer_hash),
+         b64(v["user_id"]) + b64(v["aik_pub"]) + bytes([len(user)]) + user + bytes([len(host)]) + host)
+    number = struct.unpack(">I", LH("quietly/2 link-confirm", offer_hash + sha(hello) + reveal + secret)[:4])[0]
+    same("link digits", f"{number % 10**6:06}", v["digits"])
+    content, nonce = v["content"].encode(), b64(v["grant_nonce"])
+    plain = (struct.pack(">I", len(content)) + content).ljust(32768 - 40, b"\0")
+    grant = nonce + ChaCha20Poly1305(hchacha20(k[32:], nonce[:16])).encrypt(
+        bytes(4) + nonce[16:], plain, offer_hash + sha(hello))
+    same("link grant", sha(grant), b64(v["grant_sha256"]))
+
+
 if __name__ == "__main__":
     check_account()
     check_attachments()
     check_sessions()
+    check_link()
     print(f"{count} checks passed")

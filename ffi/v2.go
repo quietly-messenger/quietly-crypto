@@ -236,3 +236,53 @@ func quietly_v2_attachment_finish(in *C.uchar, inLen C.int, out *C.uchar, outCap
 func quietly_v2_attachment_free(in *C.uchar, inLen C.int, out *C.uchar, outCap C.int, outLen *C.int) C.int {
 	return callV2("attachment_free", in, inLen, out, outCap, outLen)
 }
+
+//export quietly_v2_link_offer_new
+func quietly_v2_link_offer_new(in *C.uchar, inLen C.int, out *C.uchar, outCap C.int, outLen *C.int) C.int {
+	return callV2("link_offer_new", in, inLen, out, outCap, outLen)
+}
+
+//export quietly_v2_link_hello_open
+func quietly_v2_link_hello_open(in *C.uchar, inLen C.int, out *C.uchar, outCap C.int, outLen *C.int) C.int {
+	return callV2("link_hello_open", in, inLen, out, outCap, outLen)
+}
+
+//export quietly_v2_link_grant_open
+func quietly_v2_link_grant_open(in *C.uchar, inLen C.int, out *C.uchar, outCap C.int, outLen *C.int) C.int {
+	return callV2("link_grant_open", in, inLen, out, outCap, outLen)
+}
+
+//export quietly_v2_link_finish
+func quietly_v2_link_finish(in *C.uchar, inLen C.int, out *C.uchar, outCap C.int, outLen *C.int) C.int {
+	return callV2("link_finish", in, inLen, out, outCap, outLen)
+}
+
+//export quietly_v2_link_code_read
+func quietly_v2_link_code_read(in *C.uchar, inLen C.int, out *C.uchar, outCap C.int, outLen *C.int) C.int {
+	return callV2("link_code_read", in, inLen, out, outCap, outLen)
+}
+
+//export quietly_v2_link_offer_open
+func quietly_v2_link_offer_open(in *C.uchar, inLen C.int, out *C.uchar, outCap C.int, outLen *C.int) C.int {
+	return callV2("link_offer_open", in, inLen, out, outCap, outLen)
+}
+
+//export quietly_v2_link_hello_new
+func quietly_v2_link_hello_new(in *C.uchar, inLen C.int, out *C.uchar, outCap C.int, outLen *C.int) C.int {
+	return callV2("link_hello_new", in, inLen, out, outCap, outLen)
+}
+
+//export quietly_v2_link_reveal_open
+func quietly_v2_link_reveal_open(in *C.uchar, inLen C.int, out *C.uchar, outCap C.int, outLen *C.int) C.int {
+	return callV2("link_reveal_open", in, inLen, out, outCap, outLen)
+}
+
+//export quietly_v2_link_record
+func quietly_v2_link_record(in *C.uchar, inLen C.int, out *C.uchar, outCap C.int, outLen *C.int) C.int {
+	return callV2("link_record", in, inLen, out, outCap, outLen)
+}
+
+//export quietly_v2_link_grant_new
+func quietly_v2_link_grant_new(in *C.uchar, inLen C.int, out *C.uchar, outCap C.int, outLen *C.int) C.int {
+	return callV2("link_grant_new", in, inLen, out, outCap, outLen)
+}
