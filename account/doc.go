@@ -41,6 +41,9 @@ var (
 	ErrManifestOlder = errors.New("account: prekey manifest is older than the known one")
 	// ErrManifestTime means that a manifest is too old or from the future.
 	ErrManifestTime = errors.New("account: prekey manifest is out of its time window")
+	// ErrPinned means that what the client had stored about an account is
+	// damaged. It says nothing about the server.
+	ErrPinned = errors.New("account: stored key or list is damaged")
 )
 
 func malformed(format string, args ...any) error {

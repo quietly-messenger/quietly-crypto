@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"encoding/binary"
 	"fmt"
+	"slices"
 	"strings"
 	"testing"
 
@@ -138,7 +139,7 @@ func TestTampering(t *testing.T) {
 		bad := *e
 		bad.inner = bytes.Clone(e.inner)
 		bad.inner[i] ^= 0x40
-		unchanged(t, fmt.Sprintf("inner byte %d", i), p.sb, nil, func() error { _, err := p.sb.Open(p.b.self, &bad); return err })
+		unchanged(t, fmt.Sprintf("inner byte %d", i), p.sb, nil, func() error { _, err := p.sb.Open(p.b.self, &bad, now); return err })
 	}
 	p.expect(p.readB, blob, "secret")
 }
@@ -156,9 +157,9 @@ func TestAttribution(t *testing.T) {
 	} {
 		bad := *e
 		change(&bad)
-		unchanged(t, "other "+name, p.sb, ErrWrongSession, func() error { _, err := p.sb.Open(p.b.self, &bad); return err })
+		unchanged(t, "other "+name, p.sb, ErrWrongSession, func() error { _, err := p.sb.Open(p.b.self, &bad, now); return err })
 	}
-	if got, err := p.sb.Open(p.b.self, e); err != nil || string(got) != "I am Carol" {
+	if got, err := p.sb.Open(p.b.self, e, now); err != nil || string(got) != "I am Carol" {
 		t.Error(err)
 	}
 }
@@ -200,7 +201,7 @@ func TestX25519BreakerCannotReadReply(t *testing.T) {
 	reply := must(sb.Seal(bob.self, []byte("secret"), 0, now))
 	// The reply is sealed to Alice's real key. Give the attacker even that layer.
 	e := must(Open(alice.self, reply))
-	if _, err := s.Open(&broken, e); err != ErrDecrypt {
+	if _, err := s.Open(&broken, e, now); err != ErrDecrypt {
 		t.Errorf("the attacker read the reply: %v", err)
 	}
 	if sb.Info().Confirmed {
@@ -228,7 +229,7 @@ func TestRespondChecks(t *testing.T) {
 		"wrong one-time key":  {&Prekeys{SignedID: 11, Signed: p.b.spk, OneTimeID: 21, OneTime: other}, nil},
 		"one-time id and nil": {&Prekeys{SignedID: 11, Signed: p.b.spk, OneTimeID: 21}, nil},
 	} {
-		if _, _, err := Respond(p.b.self, e, p.a.dev, tc.keys); err == nil {
+		if _, _, err := Respond(p.b.self, e, p.a.dev, tc.keys, now); err == nil {
 			t.Errorf("%s: accepted", name)
 		}
 	}
@@ -237,13 +238,13 @@ func TestRespondChecks(t *testing.T) {
 		bad := *e
 		bad.inner = bytes.Clone(e.inner)
 		clear(bad.inner[off : off+32])
-		if _, _, err := Respond(p.b.self, &bad, p.a.dev, p.b.prekeys(info)); err == nil {
+		if _, _, err := Respond(p.b.self, &bad, p.a.dev, p.b.prekeys(info), now); err == nil {
 			t.Errorf("zero key at %d accepted", off)
 		}
 	}
 	bad := *e
 	bad.Tag[3]++
-	if _, _, err := Respond(p.b.self, &bad, p.a.dev, p.b.prekeys(info)); err == nil {
+	if _, _, err := Respond(p.b.self, &bad, p.a.dev, p.b.prekeys(info), now); err == nil {
 		t.Error("wrong session tag accepted")
 	}
 	for _, g := range []uint32{0, 1 << 31, 1<<32 - 1} {
@@ -264,7 +265,7 @@ func TestRespondChecks(t *testing.T) {
 	bad = *must(Open(p.b.self, p.sealA("z")))
 	bad.inner = bytes.Clone(bad.inner)
 	bad.inner[offCT]++
-	unchanged(t, "changed prefix", p.sb, ErrDecrypt, func() error { _, err := p.sb.Open(p.b.self, &bad); return err })
+	unchanged(t, "changed prefix", p.sb, ErrDecrypt, func() error { _, err := p.sb.Open(p.b.self, &bad, now); return err })
 }
 
 func TestSealedPayloadRules(t *testing.T) {
@@ -308,6 +309,24 @@ func TestSealedPayloadRules(t *testing.T) {
 	} {
 		if _, err := Open(p.b.self, must(seal(systemEntropy{}, p.a.self, p.b.dev.UserID, 1, p.b.dev.IDK, p.sa.tag, in))); err == nil {
 			t.Errorf("%s: opened", name)
+		}
+	}
+	// The fields of the payload itself.
+	payload := func() []byte {
+		b := append([]byte{2}, p.a.self.UserID[:]...)
+		b = append(b, 0, 1, 0)
+		b = append(append(b, make([]byte, 16)...), TypeNormal)
+		b = append(b, p.sa.tag[:]...)
+		return append(binary.BigEndian.AppendUint32(b, uint32(len(inner))), inner...)
+	}
+	if _, err := parsePayload(p.b.self, payload()); err != nil || inner[1] != TypeNormal {
+		t.Fatalf("payload: %v", err)
+	}
+	for name, at := range map[string]int{"version": 0, "session type": 19, "first byte of the group id": 20, "last byte of the group id": 35, "message type": 36, "high byte of the length": 45, "length": 48} {
+		bad := payload()
+		bad[at]++
+		if _, err := parsePayload(p.b.self, bad); err == nil {
+			t.Errorf("payload with another %s accepted", name)
 		}
 	}
 	a, b := good(), good()
@@ -441,7 +460,7 @@ func TestHealing(t *testing.T) {
 	p.ba("x")
 	thief := must(Import(p.sa.Export()))
 	read := func(blob []byte) error {
-		_, err := thief.Open(p.a.self, must(Open(p.a.self, blob)))
+		_, err := thief.Open(p.a.self, must(Open(p.a.self, blob)), now)
 		return err
 	}
 	blob := p.sealB("1")
@@ -479,7 +498,7 @@ func TestWrongSelf(t *testing.T) {
 	p := established(t)
 	blob := p.sealA("x")
 	e := must(Open(p.b.self, blob))
-	unchanged(t, "open as another device", p.sb, nil, func() error { _, err := p.sb.Open(p.a.self, e); return err })
+	unchanged(t, "open as another device", p.sb, nil, func() error { _, err := p.sb.Open(p.a.self, e, now); return err })
 	unchanged(t, "seal as another device", p.sb, nil, func() error { _, err := p.sb.Seal(p.a.self, nil, 0, now); return err })
 	if _, err := NewSelf(p.a.dev, p.b.keys); err == nil {
 		t.Error("foreign keys accepted")
@@ -490,23 +509,54 @@ func TestWrongSelf(t *testing.T) {
 func TestChoose(t *testing.T) {
 	th := func(b byte) [32]byte { return [32]byte{b} }
 	fresh, old := now, now-UnansweredMS-1
+	own := func(gen uint32, at uint64) Info { return Info{Initiator: true, Generation: gen, FetchedAtMS: at} }
+	good := func(gen uint32) Info { return Info{Proven: true, Confirmed: true, Generation: gen} }
+	first := func(gen uint32) Info { return Info{Proven: true, Generation: gen} }
+	aside := func(i Info) Info { i.SetAside = true; return i }
+	copied := func(i Info) Info { i.ReceiveOnly = true; return i }
+	waiting := func(i Info, since uint64) Info { i.WaitingSinceMS = since; return i }
+	hash := func(i Info, b byte) Info { i.Transcript = th(b); return i }
 	for name, tc := range map[string]struct {
 		infos []Info
 		want  int
 	}{
-		"none":                                  {nil, -1},
-		"own new":                               {[]Info{{Initiator: true, Generation: 1, FetchedAtMS: fresh}}, 0},
-		"own new, too old":                      {[]Info{{Initiator: true, Generation: 1, FetchedAtMS: old}}, -1},
-		"proven before own of same generation":  {[]Info{{Initiator: true, Generation: 1, FetchedAtMS: fresh}, {Proven: true, Generation: 1}}, 1},
-		"own with higher generation":            {[]Info{{Proven: true, Confirmed: true, Generation: 1}, {Initiator: true, Generation: 2, FetchedAtMS: fresh}}, 1},
-		"own with higher generation, too old":   {[]Info{{Proven: true, Confirmed: true, Generation: 1}, {Initiator: true, Generation: 2, FetchedAtMS: old}}, 0},
-		"highest generation":                    {[]Info{{Proven: true, Generation: 1}, {Proven: true, Generation: 3}, {Proven: true, Generation: 2}}, 1},
-		"tie":                                   {[]Info{{Proven: true, Generation: 1, Transcript: th(2)}, {Proven: true, Generation: 1, Transcript: th(1)}}, 1},
-		"new generation is not confirmed yet":   {[]Info{{Proven: true, Confirmed: true, Generation: 1}, {Proven: true, Generation: 2}}, 0},
-		"same generation, smaller TH, forged":   {[]Info{{Proven: true, Confirmed: true, Generation: 1, Transcript: th(9)}, {Proven: true, Generation: 1, Transcript: th(0)}}, 0},
-		"new generation confirmed":              {[]Info{{Proven: true, Confirmed: true, Generation: 1}, {Proven: true, Confirmed: true, Generation: 2}}, 1},
-		"two own, newest":                       {[]Info{{Initiator: true, Generation: 1, FetchedAtMS: fresh}, {Initiator: true, Generation: 2, FetchedAtMS: fresh}}, 1},
-		"clock behind the fetch is not too old": {[]Info{{Initiator: true, Generation: 1, FetchedAtMS: now + 5}}, 0},
+		"none":                                 {nil, -1},
+		"own new":                              {[]Info{own(1, fresh)}, 0},
+		"own new, too old":                     {[]Info{own(1, old)}, -1},
+		"own new, exactly a day":               {[]Info{own(1, old+1)}, 0},
+		"proven before own of same generation": {[]Info{own(1, fresh), first(1)}, 1},
+		"own with higher generation":           {[]Info{good(1), own(2, fresh)}, 1},
+		"highest generation":                   {[]Info{first(1), first(3), first(2)}, 1},
+		"tie":                                  {[]Info{hash(first(1), 2), hash(first(1), 1)}, 1},
+		"new generation is not confirmed yet":  {[]Info{good(1), first(2)}, 0},
+		"same generation, smaller TH, forged":  {[]Info{hash(good(1), 9), hash(first(1), 0)}, 0},
+		"new generation confirmed":             {[]Info{good(1), good(2)}, 1},
+		"two own, newest":                      {[]Info{own(1, fresh), own(2, fresh)}, 1},
+
+		// The own start replaced broken sessions. When it expires, the next own
+		// start follows and not the broken session.
+		"own expired, the rest is set aside":   {[]Info{aside(good(1)), own(2, old)}, -1},
+		"own expired, older session confirmed": {[]Info{good(1), own(2, old)}, -1},
+		"older own expired, session after it":  {[]Info{good(2), own(1, old)}, 0},
+		"only sessions set aside":              {[]Info{aside(good(1)), aside(first(2))}, -1},
+
+		"set aside goes last":               {[]Info{aside(good(3)), good(2)}, 1},
+		"own wins over set aside":           {[]Info{aside(good(3)), own(2, fresh)}, 1},
+		"own set aside":                     {[]Info{good(1), aside(own(2, fresh))}, 0},
+		"confirmed, aside; first one waits": {[]Info{aside(good(1)), first(2)}, -1},
+
+		// A forged first message with the highest generation does not block an
+		// own start.
+		"forged high generation":             {[]Info{good(1), first(maxGeneration), own(2, fresh)}, 2},
+		"waiting for confirmation":           {[]Info{waiting(first(5), fresh)}, 0},
+		"waited too long":                    {[]Info{waiting(first(5), old)}, -1},
+		"waited too long, own start":         {[]Info{waiting(first(5), old), own(1, fresh)}, 1},
+		"confirmed in the meantime":          {[]Info{waiting(good(5), old)}, 0},
+		"receive-only":                       {[]Info{copied(good(5)), good(1)}, 1},
+		"only receive-only":                  {[]Info{copied(good(5)), copied(own(6, fresh))}, -1},
+		"clock a little behind the fetch":    {[]Info{own(1, now+clockToleranceMS)}, 0},
+		"clock was far ahead at the fetch":   {[]Info{own(1, now+clockToleranceMS+1)}, -1},
+		"clock was far ahead at the sending": {[]Info{waiting(first(5), now+clockToleranceMS+1)}, -1},
 	} {
 		if got := Choose(tc.infos, now); got != tc.want {
 			t.Errorf("%s: %d, want %d", name, got, tc.want)
@@ -515,27 +565,215 @@ func TestChoose(t *testing.T) {
 }
 
 func TestEvict(t *testing.T) {
-	infos := []Info{
-		{Proven: true, Confirmed: true, Generation: 1},
-		{Proven: true, Confirmed: true, Generation: 2},
-		{Proven: true, Generation: 7},
-		{Proven: true, Generation: 6},
-		{Initiator: true, Generation: 3, FetchedAtMS: now},
+	at := func(confirmed bool, gen uint32, used uint64) Info {
+		return Info{Proven: true, Confirmed: confirmed, Generation: gen, LastDecryptedMS: used}
 	}
-	if got := Evict(infos, now); got != nil {
-		t.Errorf("five sessions: %v", got)
+	infos := []Info{at(true, 9, 1), at(true, 2, 2), at(true, 3, 3), at(true, 4, 4), at(true, 5, 5)}
+	for i := range uint64(5) {
+		infos = append(infos, at(false, uint32(20+i), 10+i))
 	}
-	for range 10 {
-		infos = append(infos, Info{Proven: true, Generation: uint32(len(infos) + 10)})
+	if got := Evict(infos, now, -1); got != nil {
+		t.Errorf("five of each: %v", got)
 	}
-	got := Evict(infos, now)
-	if len(got) != len(infos)-MaxSessionsPerDevice {
-		t.Fatalf("%v", got)
+	// Forged first messages push out each other and no confirmed session.
+	many := slices.Clone(infos)
+	for i := range uint64(20) {
+		many = append(many, at(false, uint32(100+i), 100+i))
 	}
-	for _, i := range got {
-		if i == 1 || i == len(infos)-1 {
-			t.Errorf("session %d must stay", i)
+	got := Evict(many, now, len(many)-1)
+	if len(got) != 20 || got[0] != 5 || got[19] != 24 {
+		t.Errorf("twenty forged ones: %v", got)
+	}
+	// Session 0 is the chosen one, though it is the oldest.
+	if got := Evict(append(slices.Clone(infos), at(true, 1, 6)), now, 10); !slices.Equal(got, []int{1}) {
+		t.Errorf("a sixth confirmed one: %v", got)
+	}
+	// The one that was just decrypted stays, whatever its time.
+	if got := Evict(append(slices.Clone(infos), at(true, 1, 0)), now, 10); !slices.Equal(got, []int{1}) {
+		t.Errorf("a sixth confirmed one that is being processed: %v", got)
+	}
+	// An own start counts with its own time.
+	start := Info{Initiator: true, Generation: 1, FetchedAtMS: 9}
+	if got := Evict(append(slices.Clone(infos), start), now, -1); !slices.Equal(got, []int{10}) {
+		t.Errorf("an old own start: %v", got)
+	}
+	start.FetchedAtMS = 50
+	if got := Evict(append(slices.Clone(infos), start), now, -1); !slices.Equal(got, []int{5}) {
+		t.Errorf("a fresh own start: %v", got)
+	}
+}
+
+func TestAnswerDue(t *testing.T) {
+	proven, confirmed := Info{Proven: true}, Info{Proven: true, Confirmed: true}
+	copied := Info{Proven: true, ReceiveOnly: true}
+	own := Info{Initiator: true, Proven: true, Confirmed: true}
+	for name, tc := range map[string]struct {
+		infos   []Info
+		msgType byte
+		holding bool
+		want    bool
+	}{
+		"only session":                     {[]Info{proven}, TypeInitial, false, false},
+		"only session, holding":            {[]Info{proven}, TypeInitial, true, true},
+		"another proven one":               {[]Info{proven, proven}, TypeInitial, false, true},
+		"another own start":                {[]Info{proven, {Initiator: true}}, TypeInitial, false, false},
+		"already confirmed":                {[]Info{confirmed, confirmed}, TypeInitial, true, false},
+		"normal message":                   {[]Info{confirmed, confirmed}, TypeNormal, true, false},
+		"initiator, accept":                {[]Info{own}, TypeAccept, false, true},
+		"initiator, normal":                {[]Info{own, own}, TypeNormal, true, false},
+		"receive-only session cannot send": {[]Info{copied, proven}, TypeInitial, true, false},
+	} {
+		if got := AnswerDue(tc.infos, 0, tc.msgType, tc.holding); got != tc.want {
+			t.Errorf("%s: %v", name, got)
 		}
+	}
+}
+
+// TestMarks: what the marks do to a real session, also when it is stored.
+func TestMarks(t *testing.T) {
+	p := newPair(t, true)
+	e := must(Open(p.b.self, p.sealA("one")))
+	sb, _, err := p.b.respond(p.a, p.sealA("two"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	store := func(s *Session) *Session { return must(Import(s.Export())) }
+
+	sb.SetAside()
+	sb = store(sb)
+	if !sb.Info().SetAside || Choose([]Info{sb.Info()}, now) != -1 {
+		t.Error("not set aside")
+	}
+	if _, err := sb.Open(p.b.self, e, now+7); err != nil {
+		t.Fatal(err)
+	}
+	if in := store(sb).Info(); in.SetAside || in.LastDecryptedMS != now+7 {
+		t.Errorf("a message decrypted: %+v", in)
+	}
+	sb.SetAside()
+	if _, err := sb.Open(p.b.self, e, now+8); err != ErrDuplicate || !sb.Info().SetAside {
+		t.Errorf("a repeated message took the mark away: %v", err)
+	}
+
+	// The time of the first answer stays until the session is confirmed.
+	for i := range uint64(2) {
+		must(sb.Seal(p.b.self, []byte("answer"), 0, now+100+i))
+	}
+	sb = store(sb)
+	if in := sb.Info(); in.WaitingSinceMS != now+100 {
+		t.Errorf("waiting since %d", in.WaitingSinceMS)
+	}
+	// A new first message does not prolong it, or a forger could keep it alive.
+	if _, err := sb.Open(p.b.self, must(Open(p.b.self, p.sealA("three"))), now+200); err != nil || sb.Info().WaitingSinceMS != now+100 {
+		t.Errorf("waiting since %d, %v", sb.Info().WaitingSinceMS, err)
+	}
+	if _, err := p.sa.Open(p.a.self, must(Open(p.a.self, must(sb.Seal(p.b.self, nil, 0, now+300)))), now); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := sb.Open(p.b.self, must(Open(p.b.self, p.sealA("four"))), now+400); err != nil || sb.Info().WaitingSinceMS != 0 || !sb.Info().Confirmed {
+		t.Errorf("after confirmation: %+v, %v", sb.Info(), err)
+	}
+
+	sb.SetReceiveOnly()
+	sb = store(sb)
+	if _, err := sb.Seal(p.b.self, nil, 0, now); err != ErrReceiveOnly {
+		t.Errorf("sent in a session from an old copy: %v", err)
+	}
+	if _, err := sb.Open(p.b.self, must(Open(p.b.self, p.sealA("five"))), now); err != nil || !sb.Info().ReceiveOnly {
+		t.Errorf("reading in a session from an old copy: %v", err)
+	}
+}
+
+// TestForgedNumbers: header numbers are not proved before the message decrypts.
+// Whatever they are, the session stays as it was and the real message is still
+// readable, in a chain that is known and in one that is new.
+func TestForgedNumbers(t *testing.T) {
+	p := established(t)
+	p.ba("x")
+	p.ab("y") // the next message from b opens a new chain
+	for _, known := range []bool{false, true} {
+		if known {
+			p.ba("open")
+		}
+		e := must(Open(p.a.self, p.sealB("m")))
+		for _, n := range []uint32{0, 1, 2, 3, 500, MaxAdvance - 1, MaxAdvance, MaxAdvance + 1, 1 << 31, 1<<32 - 1} {
+			for _, off := range []int{2308, 2312} { // pn, n
+				bad := *e
+				bad.inner = bytes.Clone(e.inner)
+				if binary.BigEndian.Uint32(bad.inner[off:]) == n {
+					continue
+				}
+				binary.BigEndian.PutUint32(bad.inner[off:], n)
+				unchanged(t, fmt.Sprintf("number %d at %d", n, off), p.sa, nil, func() error { _, err := p.sa.Open(p.a.self, &bad, now); return err })
+			}
+		}
+		if got, err := p.sa.Open(p.a.self, e, now); err != nil || string(got) != "m" {
+			t.Fatalf("the real message: %q, %v", got, err)
+		}
+	}
+}
+
+// TestHostilePeerNumbers: what an authentic but modified peer can write into pn.
+func TestHostilePeerNumbers(t *testing.T) {
+	p := established(t)
+	p.ba("x")
+	p.ab("y")
+	p.sealB("opens the chain")
+	p.sb.prev = 3 * MaxAdvance // the chain before had far more messages than that
+	blob := p.sealB("m")
+	at := p.sa.chains[len(p.sa.chains)-1]
+	p.expect(p.readA, blob, "m")
+	for _, c := range p.sa.chains {
+		if c.id == at.id && (c.next > at.next+MaxAdvance || len(c.skipped) > MaxSkipPerChain) {
+			t.Errorf("went from %d to %d, %d keys", at.next, c.next, len(c.skipped))
+		}
+	}
+
+	// There is no chain before an accept chain.
+	q := newPair(t, true)
+	sb, _, err := q.b.respond(q.a, q.sealA("one"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	must(sb.Seal(q.b.self, nil, 0, now))
+	sb.prev = 1
+	if _, err := q.sa.Open(q.a.self, must(Open(q.a.self, must(sb.Seal(q.b.self, nil, 0, now)))), now); err != ErrDecrypt {
+		t.Errorf("accept message with pn = 1: %v", err)
+	}
+}
+
+// TestForgedOutOfReach: one forged first message must not look like a reason to
+// start over (§5.6).
+func TestForgedOutOfReach(t *testing.T) {
+	p := newPair(t, true)
+	e := must(Open(p.b.self, p.sealA("hello")))
+	info := must(e.Initial())
+	for _, n := range []uint32{1, MaxAdvance, MaxAdvance + 1, 1<<32 - 1} {
+		bad := *e
+		bad.inner = bytes.Clone(e.inner)
+		binary.BigEndian.PutUint32(bad.inner[initialPrefix:], n)
+		if _, _, err := Respond(p.b.self, &bad, p.a.dev, p.b.prekeys(info), now); err != ErrDecrypt {
+			t.Errorf("first message, n = %d: %v", n, err)
+		}
+	}
+}
+
+// TestNoDowngradeOfAccept: before the accept message, the initiator takes no
+// normal message, which would lack the proof with the long-term key (§5.3).
+func TestNoDowngradeOfAccept(t *testing.T) {
+	p := newPair(t, true)
+	sb, _, err := p.b.respond(p.a, p.sealA("one"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	// A responder that skips the encapsulation to the long-term key.
+	sb.confirmed, sb.sendType, sb.waitingSince = true, TypeNormal, 0
+	e := must(Open(p.a.self, must(sb.Seal(p.b.self, []byte("x"), 0, now))))
+	if e.Type != TypeNormal {
+		t.Fatalf("type %d", e.Type)
+	}
+	if _, err := p.sa.Open(p.a.self, e, now); err != ErrDecrypt {
+		t.Errorf("normal message before an accept message: %v", err)
 	}
 }
 

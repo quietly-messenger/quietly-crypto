@@ -3,6 +3,8 @@ package pow
 import (
 	"bytes"
 	"testing"
+
+	"github.com/quietly-messenger/quietly-crypto/cryptocore"
 )
 
 func TestChallenge(t *testing.T) {
@@ -30,7 +32,10 @@ func TestChallenge(t *testing.T) {
 	if _, err := NewChallenge(secret[:31], 1); err == nil {
 		t.Error("short secret accepted")
 	}
-	if _, ok := CheckChallenge(nil, c); ok {
+	// A server that was started without a secret must not accept what anyone
+	// can make.
+	forged := append(bytes.Clone(c[:24]), cryptocore.HMACSHA256(nil, c[:24])...)
+	if _, ok := CheckChallenge(nil, forged); ok {
 		t.Error("empty secret accepted")
 	}
 }
@@ -71,7 +76,11 @@ func TestIntroWork(t *testing.T) {
 			t.Errorf("the work does not depend on the %s", name)
 		}
 	}
-	if in.Verify(n, 27) || in.Verify(n, -1) {
+	if in.Verify(n, MaxIntroDifficulty+1) || in.Verify(n, -1) {
 		t.Error("verified with bad parameters")
+	}
+	// Found only by luck, but refused before the search.
+	if _, err := in.Solve(MaxIntroDifficulty + 1); err != ErrDifficulty {
+		t.Errorf("difficulty %d: %v", MaxIntroDifficulty+1, err)
 	}
 }

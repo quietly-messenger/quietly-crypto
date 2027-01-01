@@ -16,7 +16,6 @@ import (
 	"crypto/subtle"
 	"encoding/binary"
 	"errors"
-	"fmt"
 	"hash"
 	"io"
 	"math/bits"
@@ -50,6 +49,9 @@ var (
 	// ErrCorrupt means that an object is not the one its pointer describes:
 	// a tag, the digest, the length or the padding is wrong.
 	ErrCorrupt = errors.New("attachment: object is corrupt")
+	// ErrLength means that the file has another length than announced. It
+	// happens when a file changes while it is read: start again.
+	ErrLength = errors.New("attachment: the file has another length than announced")
 
 	errFinished = errors.New("attachment: already finished or failed")
 )
@@ -168,7 +170,7 @@ func (e *Encryptor) Update(p []byte) ([]byte, error) {
 	}
 	if uint64(len(p)) > e.left {
 		e.done = true
-		return nil, errors.New("attachment: more bytes than announced")
+		return nil, ErrLength
 	}
 	e.left -= uint64(len(p))
 	return e.fill(p, nil), nil
@@ -186,7 +188,7 @@ func (e *Encryptor) Finish() (rest, digest []byte, err error) {
 	}
 	e.done = true
 	if e.left != 0 {
-		return nil, nil, fmt.Errorf("attachment: %d bytes fewer than announced", e.left)
+		return nil, nil, ErrLength
 	}
 	var zeros [chunkSize]byte
 	for e.todo > 0 {
@@ -194,6 +196,14 @@ func (e *Encryptor) Finish() (rest, digest []byte, err error) {
 		rest = e.fill(zeros[:n], rest)
 	}
 	return rest, e.digest.Sum(nil), nil
+}
+
+// Close wipes the plaintext that the encryptor holds. It may be called at any
+// time; the encryptor is of no use afterwards.
+func (e *Encryptor) Close() {
+	e.done = true
+	cryptocore.Wipe(e.buf[:cap(e.buf)])
+	e.buf, e.aead = nil, nil
 }
 
 // fill adds p to the data and seals every chunk that becomes complete.
@@ -312,6 +322,12 @@ func (d *Decryptor) Finish() error {
 	return nil
 }
 
+// Close drops what the decryptor holds. It may be called at any time.
+func (d *Decryptor) Close() {
+	d.done = true
+	d.buf, d.aead = nil, nil
+}
+
 // Encrypt encrypts size bytes of src to dst. It fails if src is shorter or
 // longer, which happens when a file changes while it is read.
 func Encrypt(dst io.Writer, src io.Reader, size int64) (key, digest []byte, err error) {
@@ -319,6 +335,7 @@ func Encrypt(dst io.Writer, src io.Reader, size int64) (key, digest []byte, err 
 	if err != nil {
 		return nil, nil, err
 	}
+	defer e.Close()
 	if err := pump(dst, src, e.Update); err != nil {
 		return nil, nil, err
 	}

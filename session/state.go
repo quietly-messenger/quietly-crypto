@@ -1,6 +1,7 @@
 package session
 
 import (
+	"cmp"
 	"crypto/sha256"
 	"crypto/subtle"
 	"encoding/binary"
@@ -27,8 +28,19 @@ type Info struct {
 	// Confirmed: the peer has shown that it holds the ML-KEM key of its device
 	// identity (peer_confirmed, §5.4).
 	Confirmed bool
+	// SetAside: one of the two sides declared the session broken, and nothing
+	// new has been decrypted in it since (§5.6). See Session.SetAside.
+	SetAside bool
+	// ReceiveOnly: the session comes from a restored old copy of the store. It
+	// never sends again. See Session.SetReceiveOnly.
+	ReceiveOnly bool
 	// FetchedAtMS is when the initiator fetched the bundle, 0 for a responder.
 	FetchedAtMS uint64
+	// LastDecryptedMS is when a message was last decrypted, 0 if never.
+	LastDecryptedMS uint64
+	// WaitingSinceMS is when a responder first sent something in the session
+	// while it was not confirmed, 0 otherwise.
+	WaitingSinceMS uint64
 }
 
 // Info returns the description of the session.
@@ -36,28 +48,58 @@ func (s *Session) Info() Info {
 	return Info{
 		UserID: s.peerUser, DeviceID: s.peerDevice, Ident: s.peer, Tag: s.tag,
 		Initiator: s.role == initiator, Generation: s.generation, Transcript: s.th, ReplayID: s.replayID,
-		Proven: s.role == responder || s.confirmed, Confirmed: s.confirmed, FetchedAtMS: s.fetchedAt,
+		Proven: s.role == responder || s.confirmed, Confirmed: s.confirmed, SetAside: s.setAside, ReceiveOnly: s.receiveOnly,
+		FetchedAtMS: s.fetchedAt, LastDecryptedMS: s.lastDecrypted, WaitingSinceMS: s.waitingSince,
 	}
 }
 
-func (s *Session) canSend(nowMS uint64) bool { return s.Info().CanSend(nowMS) }
+// SetAside marks the session as broken (§5.6). Starting over sets aside all
+// sessions with the device, and so does the mark "rs" of the peer for those in
+// which something was decrypted before. The mark goes by itself when another
+// message decrypts.
+func (s *Session) SetAside() { s.setAside = true }
 
-// CanSend reports whether the peer can still read a new message in the session.
-func (i Info) CanSend(nowMS uint64) bool {
-	return i.Proven || nowMS <= i.FetchedAtMS || nowMS-i.FetchedAtMS <= UnansweredMS
+// SetReceiveOnly makes the session useless for sending, for good. It is for all
+// sessions in a store that turned out to be an old copy: another message in
+// them would use a key and nonce a second time.
+func (s *Session) SetReceiveOnly() { s.receiveOnly = true }
+
+// elapsed reports whether more than limit has passed since a time that our own
+// clock gave. A time in the future means that the clock was wrong, and then
+// nobody knows how much has passed.
+func elapsed(sinceMS, nowMS, limit uint64) bool {
+	if sinceMS > nowMS {
+		return sinceMS-nowMS > clockToleranceMS
+	}
+	return nowMS-sinceMS > limit
 }
 
-// better reports whether a goes before b for sending.
+// CanSend reports whether the peer can still read a new message in the session,
+// as far as we know: in one that it has not answered yet, it needs prekeys that
+// it does not keep for long.
+func (i Info) CanSend(nowMS uint64) bool {
+	return !i.ReceiveOnly && (i.Proven || !elapsed(i.FetchedAtMS, nowMS, UnansweredMS))
+}
+
+// aside reports whether the session is set aside, be it because somebody said
+// so or because the peer has not confirmed it for too long while we were
+// sending. Without the second rule, a forged first message from somebody who
+// has not written yet would swallow every answer for good (§5.5).
+func (i *Info) aside(nowMS uint64) bool {
+	return i.SetAside || !i.Confirmed && i.WaitingSinceMS != 0 && elapsed(i.WaitingSinceMS, nowMS, UnansweredMS)
+}
+
+// better reports whether the proven session a goes before b for sending.
 //
 // A confirmed session goes before one that is not, whatever the generation.
 // Otherwise someone who can forge first messages could take over a
 // conversation with a session of the same or a higher generation (§5.5).
-func better(a, b *Info) bool {
+func better(a, b *Info, nowMS uint64) bool {
 	if a.Confirmed != b.Confirmed {
 		return a.Confirmed
 	}
-	if a.Proven != b.Proven {
-		return a.Proven
+	if x, y := a.aside(nowMS), b.aside(nowMS); x != y {
+		return y
 	}
 	if a.Generation != b.Generation {
 		return a.Generation > b.Generation
@@ -72,100 +114,109 @@ func better(a, b *Info) bool {
 // An answer that belongs to one certain session, such as the ack that confirms
 // a new one, is sent there and not where Choose says.
 func Choose(infos []Info, nowMS uint64) int {
-	proven, own := -1, -1
-	var highest uint32
+	best, own := -1, -1
 	for i := range infos {
 		in := &infos[i]
-		if in.Proven {
-			highest = max(highest, in.Generation)
-			if proven < 0 || better(in, &infos[proven]) {
-				proven = i
+		switch {
+		case in.ReceiveOnly:
+		case in.Proven:
+			if best < 0 || better(in, &infos[best], nowMS) {
+				best = i
 			}
-		} else if in.CanSend(nowMS) && (own < 0 || better(in, &infos[own])) {
+		case !in.SetAside && (own < 0 || in.Generation > infos[own].Generation):
 			own = i
 		}
 	}
-	if own >= 0 && infos[own].Generation > highest {
+	if best >= 0 && !infos[best].aside(nowMS) && (own < 0 || infos[own].Generation <= infos[best].Generation) {
+		return best
+	}
+	// Our own start goes first, or nothing is left. If nobody answered it in
+	// time, the next start replaces it (§5.2): the older session that we gave
+	// up is no way back.
+	if own >= 0 && infos[own].CanSend(nowMS) {
 		return own
 	}
-	return proven
+	return -1
 }
 
-// AnswerDue reports whether the client has to answer in session at, after it
-// decrypted a message of msgType there. wasConfirmed is Info.Confirmed from
-// before that message. If there is nothing to say, the answer is an empty ack.
-// It goes into this session, not into the one that Choose returns (§5.5).
+// AnswerDue reports whether an answer is owed in session at, after a message of
+// msgType was decrypted there. If there is nothing to say, the answer is an
+// empty ack. It goes into this session, not into the one that Choose returns
+// (§5.5). holding says whether content from this session waits for its
+// confirmation.
 //
-//   - An initiator answers the first accept message. That confirms the session
-//     for the other side.
-//   - A responder that has another, confirmed session answers every first
-//     message that arrives in the new one, not only the first of them: if its
-//     answer got lost, the initiator would otherwise stay in a session to which
-//     the responder never replies.
-func AnswerDue(infos []Info, at int, msgType byte, wasConfirmed bool) bool {
+//   - An initiator answers an accept message. That confirms the session for the
+//     other side, and an earlier answer may have been lost.
+//   - A responder answers a first message in an unconfirmed session if it has
+//     another proven session, because it would otherwise go on sending there, or
+//     if it holds content.
+//
+// To whom answers go, how many and how late is up to the client: only accepted
+// contacts and own devices, with the limits and the random delay of §5.5.
+func AnswerDue(infos []Info, at int, msgType byte, holding bool) bool {
 	in := &infos[at]
+	if in.ReceiveOnly {
+		return false
+	}
 	if in.Initiator {
-		return msgType == TypeAccept && !wasConfirmed
+		return msgType == TypeAccept
 	}
 	if msgType != TypeInitial || in.Confirmed {
 		return false
 	}
-	return slices.ContainsFunc(infos, func(o Info) bool { return o.Confirmed })
+	if holding {
+		return true
+	}
+	for i := range infos {
+		if i != at && infos[i].Proven {
+			return true
+		}
+	}
+	return false
 }
 
-// Evict returns the indexes of the sessions to delete so that at most
-// MaxSessionsPerDevice stay with one peer device. The session that Choose
-// returns, the newest proven one and the newest confirmed one are never among
-// them.
-func Evict(infos []Info, nowMS uint64) []int {
-	if len(infos) <= MaxSessionsPerDevice {
-		return nil
-	}
-	keep := map[int]bool{}
-	if c := Choose(infos, nowMS); c >= 0 {
-		keep[c] = true
-	}
-	newest := func(ok func(*Info) bool) {
-		at := -1
+// Evict returns the indexes of the sessions to delete, so that at most
+// MaxSessionsPerDevice confirmed and as many unconfirmed ones stay with one peer
+// device (§5.5). The two groups are counted apart: forged first messages cannot
+// push out a confirmed session. In a group, the session in which nothing was
+// decrypted for the longest time goes first, but never the one that Choose
+// returns and never at, the session whose message is being processed (-1 if
+// there is none).
+func Evict(infos []Info, nowMS uint64, at int) []int {
+	chosen := Choose(infos, nowMS)
+	var out []int
+	for _, confirmed := range []bool{true, false} {
+		var group []int
+		n := 0
 		for i := range infos {
-			if ok(&infos[i]) && (at < 0 || infos[i].Generation > infos[at].Generation) {
-				at = i
+			if infos[i].Confirmed != confirmed {
+				continue
+			}
+			n++
+			if i != chosen && i != at {
+				group = append(group, i)
 			}
 		}
-		if at >= 0 {
-			keep[at] = true
+		slices.SortStableFunc(group, func(a, b int) int { return cmp.Compare(infos[a].lastUsed(), infos[b].lastUsed()) })
+		if n > MaxSessionsPerDevice {
+			out = append(out, group[:min(n-MaxSessionsPerDevice, len(group))]...)
 		}
-	}
-	newest(func(i *Info) bool { return i.Proven })
-	newest(func(i *Info) bool { return i.Confirmed })
-	order := make([]int, len(infos))
-	for i := range order {
-		order[i] = i
-	}
-	slices.SortStableFunc(order, func(a, b int) int {
-		if better(&infos[a], &infos[b]) {
-			return -1
-		}
-		return 1
-	})
-	var out []int
-	for _, i := range order {
-		if keep[i] {
-			continue
-		}
-		if len(keep) < MaxSessionsPerDevice {
-			keep[i] = true
-			continue
-		}
-		out = append(out, i)
 	}
 	slices.Sort(out)
 	return out
 }
 
+func (i *Info) lastUsed() uint64 {
+	if !i.Proven {
+		return i.FetchedAtMS
+	}
+	return i.LastDecryptedMS
+}
+
 // NextGeneration returns the generation for a new session. highest is the
-// highest one ever known for the device identity, which the client keeps when
-// it deletes sessions; 0 if there was none. restored is true after the local
+// highest one known for the device identity, 0 if there was none: of sessions
+// that this device started and of confirmed ones only, or a forged first message
+// could use up the numbers. The client keeps it when it deletes sessions. restored is true after the local
 // store turned out to be an old copy (§14.2, start counter).
 func NextGeneration(highest uint32, restored bool) (uint32, error) {
 	step := uint32(1)
@@ -191,8 +242,11 @@ const (
 	flagResponder = 1 << 0
 	flagConfirmed = 1 << 1
 	flagAnswered  = 1 << 2 // peerRatchet is set, a step is due
+	flagAside     = 1 << 3
+	flagReceive   = 1 << 4
+	allFlags      = 1<<5 - 1
 
-	stateFixed = 1 + 1 + 4 + 32 + 16 + 2 + 32 + cryptocore.Hybrid768PublicSize + 32 + 32 + 8 + 32 + 32 + 8 + 32 + 32 + 1 + 4 + 4
+	stateFixed = 1 + 1 + 8 + 8 + 4 + 32 + 16 + 2 + 32 + cryptocore.Hybrid768PublicSize + 32 + 32 + 8 + 32 + 32 + 8 + 32 + 32 + 1 + 4 + 4
 	maxPart    = initialPrefix
 	// MaxStateSize is the largest stored session.
 	MaxStateSize = stateFixed + cryptocore.HybridPrivateSize + 32 + 2 + maxPart + cryptocore.Hybrid768PublicSize +
@@ -215,7 +269,15 @@ func (s *Session) Export() []byte {
 	if s.peerRatchet != nil {
 		flags |= flagAnswered
 	}
+	if s.setAside {
+		flags |= flagAside
+	}
+	if s.receiveOnly {
+		flags |= flagReceive
+	}
 	b = append(b, flags)
+	b = binary.BigEndian.AppendUint64(b, s.lastDecrypted)
+	b = binary.BigEndian.AppendUint64(b, s.waitingSince)
 	b = binary.BigEndian.AppendUint32(b, s.generation)
 	b = append(b, s.self[:]...)
 	b = append(b, s.peerUser[:]...)
@@ -289,6 +351,7 @@ func (r *reader) hash() [32]byte     { return [32]byte(r.take(32)) }
 func (r *reader) u8() byte           { return r.take(1)[0] }
 func (r *reader) u16() uint16        { return binary.BigEndian.Uint16(r.take(2)) }
 func (r *reader) u32() uint32        { return binary.BigEndian.Uint32(r.take(4)) }
+func (r *reader) u64() uint64        { return binary.BigEndian.Uint64(r.take(8)) }
 
 // Import restores a session from its stored form. An error means that the
 // session is lost and has to be replaced (§5.6).
@@ -303,10 +366,11 @@ func Import(b []byte) (*Session, error) {
 	}
 	r := &reader{b: body[1:]}
 	flags := r.u8()
-	s := &Session{role: initiator, confirmed: flags&flagConfirmed != 0}
+	s := &Session{role: initiator, confirmed: flags&flagConfirmed != 0, setAside: flags&flagAside != 0, receiveOnly: flags&flagReceive != 0}
 	if flags&flagResponder != 0 {
 		s.role = responder
 	}
+	s.lastDecrypted, s.waitingSince = r.u64(), r.u64()
 	s.generation = r.u32()
 	s.self = account.DeviceIdent(r.hash())
 	s.peerUser = account.UserID(r.take(16))
@@ -316,7 +380,7 @@ func Import(b []byte) (*Session, error) {
 	s.ad, s.th = r.hash(), r.hash()
 	s.tag = Tag(r.take(8))
 	s.replayID, s.prefixHash = r.hash(), r.hash()
-	s.fetchedAt = binary.BigEndian.Uint64(r.take(8))
+	s.fetchedAt = r.u64()
 	s.accept, s.rk = r.hash(), r.hash()
 	s.sendType = r.u8()
 	s.sent, s.prev = r.u32(), r.u32()
@@ -379,13 +443,13 @@ func Import(b []byte) (*Session, error) {
 
 // consistent checks what every session that Export can write has in common.
 func (s *Session) consistent(flags byte) bool {
-	if flags&^(flagResponder|flagConfirmed|flagAnswered) != 0 || s.generation == 0 || s.generation > maxGeneration || s.peerDevice == 0 {
+	if flags&^allFlags != 0 || s.generation == 0 || s.generation > maxGeneration || s.peerDevice == 0 {
 		return false
 	}
 	if s.role == initiator && s.ad != associatedData(s.self, s.peer) || s.role == responder && s.ad != associatedData(s.peer, s.self) {
 		return false
 	}
-	if s.tag != sessionTag(s.th) {
+	if s.tag != sessionTag(s.th) || s.waitingSince != 0 && (s.role == initiator || s.confirmed) {
 		return false
 	}
 	if s.role == initiator && s.peerRatchet != nil && !s.confirmed {

@@ -191,7 +191,7 @@ type Prekeys struct {
 // The client must refuse a message whose ReplayID is in its replay cache, and
 // add it in the transaction that stores the new session. If a session with this
 // device already has the same ReplayID, the message belongs to that session.
-func Respond(self *Self, e *Envelope, peer *account.Device, keys *Prekeys) (*Session, []byte, error) {
+func Respond(self *Self, e *Envelope, peer *account.Device, keys *Prekeys, nowMS uint64) (*Session, []byte, error) {
 	info, err := e.Initial()
 	if err != nil {
 		return nil, nil, err
@@ -251,7 +251,7 @@ func Respond(self *Self, e *Envelope, peer *account.Device, keys *Prekeys) (*Ses
 	}
 	s.rk = rk
 	s.chains = []chain{{id: sha256.Sum256(prefix[offRA:]), key: ck[:]}}
-	content, err := s.Open(self, e)
+	content, err := s.Open(self, e, nowMS)
 	if err != nil {
 		s.Wipe()
 		return nil, nil, err
