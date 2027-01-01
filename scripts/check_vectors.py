@@ -7,6 +7,7 @@ It shares no code with the library. Usage: python3 scripts/check_vectors.py
 """
 import base64
 import hashlib
+import hmac as hmaclib
 import json
 import pathlib
 import struct
@@ -202,7 +203,143 @@ def check_attachments():
         same(f"attachment of {size} bytes", (len(obj), hashlib.sha256(obj).hexdigest()), (v["object_size"], v["digest"]))
 
 
+def hmac(key, x):
+    return hmaclib.new(key, x, hashlib.sha256).digest()
+
+
+def hchacha20(key, nonce):
+    """HChaCha20, which turns ChaCha20-Poly1305 into XChaCha20-Poly1305."""
+    s = list(struct.unpack("<16I", b"expand 32-byte k" + key + nonce))
+
+    def quarter(a, b, c, d):
+        for x, y, z, r in ((a, b, d, 16), (c, d, b, 12), (a, b, d, 8), (c, d, b, 7)):
+            s[x] = (s[x] + s[y]) & 0xFFFFFFFF
+            v = s[z] ^ s[x]
+            s[z] = (v << r | v >> (32 - r)) & 0xFFFFFFFF
+
+    for _ in range(10):
+        for i in range(4):
+            quarter(i, 4 + i, 8 + i, 12 + i)
+        for i in range(4):
+            quarter(i, 4 + (i + 1) % 4, 8 + (i + 2) % 4, 12 + (i + 3) % 4)
+    return struct.pack("<8I", *(s[:4] + s[12:]))
+
+
+def xchacha_open(key, nonce, ct, aad):
+    return ChaCha20Poly1305(hchacha20(key, nonce[:16])).decrypt(bytes(4) + nonce[16:], ct, aad)
+
+
+def dh(priv, pub):
+    return priv.exchange(x25519.X25519PublicKey.from_public_bytes(pub))
+
+
+def x_priv(b):
+    return x25519.X25519PrivateKey.from_private_bytes(b)
+
+
+class Party:
+    def __init__(self, v):
+        self.uid, self.did = b64(v["user_id"]), v["device_id"]
+        self.ident = b64(v["device_ident"])
+        self.idk = Hybrid(b64(v["idk_priv"]), 768)
+        self.spk = Hybrid(b64(v["spk_priv"]), 1024)
+        self.otpk = Hybrid(b64(v["otpk_priv"]), 1024)
+        self.spk_id, self.otpk_id = v["spk_id"], v["otpk_id"]
+
+
+def unseal(me, sender, tag, m):
+    """Sealed sender, sections 7 and 8. Returns type and inner message."""
+    blob = b64(m["blob"])
+    same("bucket", len(blob) in (4096, 8192, 16384, 65536), True)
+    same("blob header", blob[:3], b"\x02" + SUITE)
+    e_pub, ct, nonce = blob[3:35], blob[35:1123], blob[1123:1147]
+    k = KDF(me.idk.kem.decapsulate(ct) + dh(me.idk.x, e_pub), Z32, "quietly/2 sealed-sender",
+            sha(e_pub + ct + me.idk.pub + me.uid + struct.pack(">H", me.did)), 64)
+    p = xchacha_open(k[:32], nonce, blob[1147:], blob[:1123])
+    inner = p[49:]
+    same("payload", p[:49], b"\x02" + sender.uid + struct.pack(">H", sender.did) + bytes(17) + inner[1:2] + tag
+         + struct.pack(">I", len(inner)))
+    # The hedged ephemeral key and the nonce. The draws of 32 bytes are, at the
+    # end of each message, the sealing randomness and the one of ML-KEM.
+    rnd = b64(m["random"][-2])
+    e_x = KDF(rnd + sender.idk.x.private_bytes_raw() + sha(p), Z32, "quietly/2 sealed-ephemeral", b"", 32)
+    same("sealed ephemeral", raw(x_priv(e_x)), e_pub)
+    same("sealed nonce", hmac(k[32:], rnd + p)[:24], nonce)
+    return inner
+
+
+def check_session(a, b, v):
+    """Plays the receiver of every message, with a ratchet of its own."""
+    ek, ra_seed = (b64(x) for x in v["start_random"][:2])
+    ek, ra = x_priv(ek), Hybrid(ra_seed, 768)
+    ad = LH("quietly/2 session-ad", a.ident + b.ident)
+    tag = b64(v["session_tag"])
+    first = next(m for m in v["messages"] if m["from"] == "A")
+    prefix = unseal(b, a, tag, first)[:2864]
+    otpk_id = b.otpk_id if v["one_time"] else 0
+    same("initial prefix", prefix[:80], b"\x02\x01" + SUITE + a.ident + raw(ek)
+         + struct.pack(">III", v["generation"], b.spk_id, otpk_id))
+    same("first ratchet key", prefix[1648:], ra.pub)
+    ct = prefix[80:1648]
+    th = LH("quietly/2 transcript", SUITE + ad + struct.pack(">I", v["generation"]) + raw(ek)
+            + struct.pack(">I", b.spk_id) + b.spk.pub + struct.pack(">I", otpk_id)
+            + (b.otpk.pub if otpk_id else b"") + ct + ra.pub)
+    same("transcript", th, b64(v["th"]))
+    same("session tag", LH("quietly/2 session-tag", th)[:8], tag)
+    secrets = ((b.otpk if otpk_id else b.spk).kem.decapsulate(ct)
+               + dh(a.idk.x, b.spk.pub[:32]) + dh(ek, b.idk.pub[:32]) + dh(ek, b.spk.pub[:32]))
+    if otpk_id:
+        secrets += dh(ek, b.otpk.pub[:32])
+    k = KDF(secrets, Z32, "quietly/2 handshake", th, 64)
+
+    root = k[:32]
+    chains = {sha(ra.pub): k[32:]}          # H(part) -> chain key of message 0
+    waiting = {"A": ra, "B": None}          # ratchet key that the other side has not answered
+    for m in v["messages"]:
+        sender, me = (a, b) if m["from"] == "A" else (b, a)
+        inner = unseal(me, sender, tag, m)
+        if inner[1] == 1:
+            head, part = inner[:2868], inner[1648:2864]
+            same("initial prefix repeats", inner[:2864], prefix)
+        else:
+            head = inner[:{2: 2316, 3: 3404}[inner[1]]]
+            part = head[4:-8]
+        cid, n = sha(part), struct.unpack(">I", head[-4:])[0]
+        if cid not in chains:
+            own = waiting["B" if m["from"] == "A" else "A"]
+            ikm, ctx = own.kem.decapsulate(part[1216:2304]), part + own.pub
+            if inner[1] == 3:
+                ikm += a.idk.kem.decapsulate(part[2304:])
+                ctx += a.idk.pub
+            k = KDF(ikm + dh(own.x, part[:32]), root, "quietly/2 ratchet-root", sha(ctx), 64)
+            root, chains[cid] = k[:32], k[32:]
+            # Later messages in this chain were made without new ratchet keys.
+            seed = next(b64(r) for r in m["random"] if len(b64(r)) == 96) if any(
+                len(b64(r)) == 96 for r in m["random"]) else None
+            if seed is None:                # the chain's first message arrives later
+                seed = next(b64(r) for x in v["messages"] if x["from"] == m["from"] for r in x["random"]
+                            if len(b64(r)) == 96 and Hybrid(b64(r), 768).pub == part[:1216])
+            waiting[m["from"]] = Hybrid(seed, 768)
+            same("ratchet key", waiting[m["from"]].pub, part[:1216])
+        ck = chains[cid]
+        for _ in range(n):
+            ck = hmac(ck, b"\2")
+        k = KDF(hmac(ck, b"\1"), Z32, "quietly/2 ratchet-msg", b"", 44)
+        plain = ChaCha20Poly1305(k[:32]).decrypt(k[32:], inner[len(head):], ad + head)
+        size = struct.unpack(">I", plain[:4])[0]
+        same("message", plain[4:4 + size].decode(), m["text"])
+        same("zero padding", any(plain[4 + size:]), False)
+
+
+def check_sessions():
+    v = load("session/testdata/vectors.json")
+    a, b = Party(v["A"]), Party(v["B"])
+    for s in v["sessions"]:
+        check_session(a, b, s)
+
+
 if __name__ == "__main__":
     check_account()
     check_attachments()
+    check_sessions()
     print(f"{count} checks passed")

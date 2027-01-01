@@ -47,6 +47,7 @@ Protocol v2 (`quietly-server/api/v2/PROTOCOL.md`) is being added next to v1, and
 |---|---|
 | `cryptocore` | composite ML-DSA-65 + Ed25519 signatures, X25519 + ML-KEM-768 / 1024 key pairs, `LabelHash`, `KDF` |
 | `account` | account key, recovery code, device records, signed device list, resets, prekey manifests and bundles, safety number, request signatures; used by client and server |
+| `session` | the conversation between two devices: hybrid handshake, ratchet with ML-KEM in every step, sealed sender, padding, choice between sessions; client only |
 | `attachment` | photos and files: streaming encryption and decryption, padding, `ObjectSize`, `ValidObjectSize` for the server |
 | `pow` | `NewChallenge`, `SolveRegistration`, `Intro`: proof of work for registration and first contact |
 
