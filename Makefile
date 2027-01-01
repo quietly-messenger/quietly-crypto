@@ -39,7 +39,7 @@ NDK_VERSION := 28.2.13676358
 # minSdk per CLIENT_DESIGN.md §15.
 ANDROID_API := 26
 ANDROID_OUT := $(OUT)/android
-# Play requires 16 KB page support for targetSdk 35+; Go 1.26's runtime is
+# Play requires 16 KB page support for targetSdk 35+; Go's runtime is
 # ready, and this makes the ELF layout match (every LOAD segment 0x4000).
 ANDROID_LDFLAGS := $(LDFLAGS) -extldflags=-Wl,-z,max-page-size=16384
 
@@ -149,7 +149,7 @@ vet:
 
 ## fmt: format all Go source files
 fmt:
-	gofmt -w auth cryptocore ffi identity pow protocol safety quietly
+	gofmt -w .
 
 ## clean: remove build artifacts (dist/, including dist/android)
 clean:

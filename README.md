@@ -61,7 +61,7 @@ client (FFI) consume the same code, and which packages each may use.
 
 Prerequisites:
 
-- Go 1.26.5+
+- Go 1.27.5+ (ML-DSA is in the standard library since 1.27)
 - A C compiler for cgo (`gcc`/`clang`; for Windows cross-compiles, `mingw-w64`)
 
 Release builds are fully optimized: reproducible (`-trimpath -buildvcs=false`), stripped (`-ldflags "-s -w"`), and the cgo shim is compiled with `-O3`.

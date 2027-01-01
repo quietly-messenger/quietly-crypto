@@ -10,7 +10,10 @@ permissions:
 
 jobs:
   test:
-    runs-on: ubuntu-latest
+    strategy:
+      matrix:
+        os: [ubuntu-latest, ubuntu-24.04-arm]
+    runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v4
       - name: Set up Go
@@ -20,7 +23,7 @@ jobs:
           cache: true
       - name: Verify gofmt
         run: |
-          files=$(gofmt -l auth cryptocore ffi identity pow protocol safety quietly)
+          files=$(gofmt -l .)
           if [ -n "$files" ]; then echo "gofmt needed on:"; echo "$files"; exit 1; fi
       - name: Vet
         run: go vet ./...
@@ -52,15 +55,17 @@ jobs:
           GOARCH=386 go build ./...
       - name: Vet cgo-free packages for 32-bit targets
         run: |
-          GOARCH=arm go vet ./auth ./cryptocore ./identity ./pow ./protocol ./quietly ./safety
-          GOARCH=386 go vet ./auth ./cryptocore ./identity ./pow ./protocol ./quietly ./safety
+          pkgs=$(go list ./... | grep -v /ffi)
+          GOARCH=arm go vet $pkgs
+          GOARCH=386 go vet $pkgs
       - name: Install qemu-user (best effort)
         run: sudo apt-get update && sudo apt-get install -y qemu-user || echo "qemu-user unavailable"
       - name: Test 32-bit targets under qemu
         run: |
           if command -v qemu-arm >/dev/null && command -v qemu-i386 >/dev/null; then
-            GOARCH=arm go test -count=1 -exec=qemu-arm ./auth/ ./cryptocore/ ./identity/ ./pow/ ./protocol/ ./quietly/ ./safety/
-            GOARCH=386 go test -count=1 -exec=qemu-i386 ./auth/ ./cryptocore/ ./identity/ ./pow/ ./protocol/ ./quietly/ ./safety/
+            pkgs=$(go list ./... | grep -v /ffi)
+            GOARCH=arm go test -count=1 -exec=qemu-arm $pkgs
+            GOARCH=386 go test -count=1 -exec=qemu-i386 $pkgs
           else
             echo "qemu-user not available; 32-bit build+vet above still cover the compile-time class"
           fi
