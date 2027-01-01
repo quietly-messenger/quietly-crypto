@@ -33,6 +33,7 @@ var Ops = map[string]Op{
 	"session_open":     sessionOpen,
 	"session_bucket":   sessionBucket,
 	"session_info":     sessionInfo,
+	"session_mark":     sessionMark,
 	"session_choose":   sessionChoose,
 	"envelope_open":    envelopeOpen,
 	"answer_due":       answerDue,

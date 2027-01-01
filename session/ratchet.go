@@ -65,6 +65,9 @@ type Session struct {
 	prefixHash [32]byte // of the initial message up to RA_pub
 	fetchedAt  uint64   // initiator only
 
+	setAside, receiveOnly       bool
+	lastDecrypted, waitingSince uint64 // Unix ms, see Info
+
 	// confirmed is peer_confirmed of §5.4. An initiator's session is proven
 	// with the same message; a responder's is proven from the start.
 	confirmed bool
@@ -130,12 +133,18 @@ func (s *Session) seal(ent entropy, self *Self, content []byte, minBucket int, n
 	if err := s.checkSelf(self); err != nil {
 		return nil, err
 	}
-	if !s.canSend(nowMS) {
+	if s.receiveOnly {
+		return nil, ErrReceiveOnly
+	}
+	if !s.Info().CanSend(nowMS) {
 		return nil, ErrUnanswered
 	}
 	// Everything new is computed on a copy of the sending side, which replaces
 	// the old one only after the blob is finished.
 	n := *s
+	if s.role == responder && !s.confirmed && s.waitingSince == 0 {
+		n.waitingSince = max(nowMS, 1)
+	}
 	if s.peerRatchet != nil {
 		if err := n.sendStep(ent, self); err != nil {
 			return nil, err
@@ -319,7 +328,26 @@ func (c *chain) addSkipped(keys map[uint32][32]byte, from, to uint32) {
 // content belongs to the peer of the session (Info), not to those names.
 //
 // On any error the session is exactly as it was (§6.3).
-func (s *Session) Open(self *Self, e *Envelope) ([]byte, error) {
+func (s *Session) Open(self *Self, e *Envelope, nowMS uint64) ([]byte, error) {
+	content, err := s.open(self, e)
+	if err == ErrOutOfReach && !s.confirmed {
+		// The position in a header is not proved. In a confirmed session only
+		// the peer knows the tag; anyone can make a first message, and it must
+		// not look like a reason to start over.
+		return nil, ErrDecrypt
+	}
+	if err != nil {
+		return nil, err
+	}
+	s.setAside = false
+	if s.confirmed {
+		s.waitingSince = 0
+	}
+	s.lastDecrypted = max(nowMS, 1)
+	return content, nil
+}
+
+func (s *Session) open(self *Self, e *Envelope) ([]byte, error) {
 	if err := s.checkSelf(self); err != nil {
 		return nil, err
 	}

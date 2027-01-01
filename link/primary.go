@@ -165,6 +165,12 @@ func (p *Primary) grant(ent entropy, content []byte) ([]byte, error) {
 
 const primarySize = stateCommon + 32 + 32 + 32 + 16 + account.PublicKeySize + cryptocore.Hybrid768PublicSize
 
+// Wipe overwrites the secrets.
+func (p *Primary) Wipe() {
+	cryptocore.Wipe(p.secret[:])
+	cryptocore.Wipe(p.k2[:])
+}
+
 // Export returns the state. It holds secrets.
 func (p *Primary) Export() []byte {
 	kind := byte(stateHello)

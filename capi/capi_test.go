@@ -116,7 +116,7 @@ func (u *user) seal(text string) []byte {
 func (u *user) open(blob []byte) string {
 	u.t.Helper()
 	e := do(u.t, "envelope_open", u.self, blob)
-	s := do(u.t, "session_open", u.self, u.session, e[0])
+	s := do(u.t, "session_open", u.self, u.session, e[0], u64(now))
 	u.session, u.info = s[1], s[2]
 	return string(s[0])
 }
@@ -128,7 +128,7 @@ func (u *user) respond(o *user, blob []byte) string {
 	if num(e[3]) != session.TypeInitial || !bytes.Equal(e[1], o.id) || num(e[2]) != 1 || num(in[3]) != 11 || num(in[4]) != 22 {
 		u.t.Error("unexpected first envelope")
 	}
-	s := do(u.t, "session_respond", u.self, o.peer(), e[0], in[3], u.spk, in[4], fields(fields(u.otpks)[1])[2])
+	s := do(u.t, "session_respond", u.self, o.peer(), e[0], in[3], u.spk, in[4], fields(fields(u.otpks)[1])[2], u64(now))
 	u.session, u.info = s[1], s[2]
 	return string(s[0])
 }
@@ -158,7 +158,7 @@ func testMessages(t *testing.T) {
 		want(t, b.open(a.seal(s)), s)
 	}
 	info := fields(a.info)
-	if len(info) != infoFields || !bytes.Equal(info[0], b.id) || num(info[9]) != 1 {
+	if len(info) != infoFields || !bytes.Equal(info[0], b.id) || num(info[9]) != 1 || num(info[10]) != 0 || num(info[11]) != 0 || num(info[13]) != now {
 		t.Error("unexpected info")
 	}
 	if got := do(t, "session_info", a.session)[0]; !bytes.Equal(got, a.info) {
@@ -167,15 +167,15 @@ func testMessages(t *testing.T) {
 	if n := num(do(t, "session_bucket", a.session, u32(100))[0]); n != 4096 {
 		t.Errorf("bucket %d", n)
 	}
-	c := do(t, "session_choose", Pack(a.info), u64(now))
+	c := do(t, "session_choose", Pack(a.info), u32(0), u64(now))
 	if num(c[0]) != 0 || len(c[1]) != 0 {
 		t.Error("the only session is not chosen")
 	}
-	if c := do(t, "session_choose", nil, u64(now)); num(c[0]) != none {
+	if c := do(t, "session_choose", nil, u32(none), u64(now)); num(c[0]) != none {
 		t.Error("chose a session from none")
 	}
 	if num(do(t, "answer_due", Pack(a.info), u32(0), u8(session.TypeAccept), u8(0))[0]) != 1 {
-		t.Error("the first accept message needs an answer")
+		t.Error("an accept message needs an answer")
 	}
 	if num(do(t, "next_generation", u32(4), u8(1))[0]) != 1004 {
 		t.Error("generation after a restored store")
@@ -200,15 +200,15 @@ func testMessages(t *testing.T) {
 		op   string
 		in   [][]byte
 	}{
-		"read twice":                {CodeDuplicate, "session_open", [][]byte{b.self, b.session, e}},
-		"changed":                   {CodeDecrypt, "session_open", [][]byte{b.self, b.session, changed}},
-		"damaged session":           {CodeState, "session_open", [][]byte{b.self, damaged, e}},
-		"no session":                {CodeState, "session_open", [][]byte{b.self, nil, e}},
+		"read twice":                {CodeDuplicate, "session_open", [][]byte{b.self, b.session, e, u64(now)}},
+		"changed":                   {CodeDecrypt, "session_open", [][]byte{b.self, b.session, changed, u64(now)}},
+		"damaged session":           {CodeState, "session_open", [][]byte{b.self, damaged, e, u64(now)}},
+		"no session":                {CodeState, "session_open", [][]byte{b.self, nil, e, u64(now)}},
 		"blob for someone else":     {CodeNotForUs, "envelope_open", [][]byte{other.self, blob}},
 		"changed blob":              {CodeNotForUs, "envelope_open", [][]byte{b.self, nobody}},
 		"short blob":                {CodeNotForUs, "envelope_open", [][]byte{b.self, blob[:100]}},
-		"session of someone else":   {CodeWrongSession, "session_open", [][]byte{b.self, b.session, e1}},
-		"first message, wrong peer": {CodeWrongIdentity, "session_respond", [][]byte{b.self, other.peer(), e1, u32(11), b.spk, u32(22), otpk}},
+		"session of someone else":   {CodeWrongSession, "session_open", [][]byte{b.self, b.session, e1, u64(now)}},
+		"first message, wrong peer": {CodeWrongIdentity, "session_respond", [][]byte{b.self, other.peer(), e1, u32(11), b.spk, u32(22), otpk, u64(now)}},
 		"too long":                  {CodeTooLong, "session_seal", [][]byte{b.self, b.session, make([]byte, session.MaxContent+1), u32(0), u64(now)}},
 		"too long for a bucket":     {CodeTooLong, "session_bucket", [][]byte{b.session, u32(1 << 31)}},
 		"not a bucket":              {CodeArgument, "session_seal", [][]byte{b.self, b.session, nil, u32(5000), u64(now)}},
@@ -222,6 +222,21 @@ func testMessages(t *testing.T) {
 		if _, code := try(tc.op, tc.in...); code != tc.code {
 			t.Errorf("%s: code %d, want %d", name, code, tc.code)
 		}
+	}
+	// Marks.
+	aside := do(t, "session_mark", b.session, u8(1))
+	if c := do(t, "session_choose", Pack(aside[1]), u32(none), u64(now)); num(c[0]) != none || num(fields(aside[1])[10]) != 1 {
+		t.Error("a session that is set aside was chosen")
+	}
+	old := do(t, "session_mark", b.session, u8(2))
+	if _, code := try("session_seal", b.self, old[0], nil, u32(0), u64(now)); code != CodeReceiveOnly || num(fields(old[1])[11]) != 1 {
+		t.Errorf("sent in a session from an old copy: %d", code)
+	}
+	if _, code := try("session_mark", b.session, u8(3)); code != CodeArgument {
+		t.Errorf("unknown mark: %d", code)
+	}
+	if _, code := try("session_choose", Pack(a.info), u32(1), u64(now)); code != CodeArgument {
+		t.Errorf("processing out of range: %d", code)
 	}
 	// A key the server kept to itself is reported.
 	s := do(t, "session_initiate", a.self, b.peer(), b.manifest, b.manifestSig, u32(0), nil, u32(1), u64(now), u32(2))
@@ -250,14 +265,14 @@ func testAccount(t *testing.T) {
 	keys2 := do(t, "device_new")[0]
 	rec2 := do(t, "record_new", keys2, a.id, u16(2), u64(now))[0]
 	first := *a
-	l := do(t, "list_next", a.code, a.list, u64(now+1), Pack(rec2), nil, u16(1))
+	l := do(t, "list_next", a.code, a.aik, a.list, a.listSig, u64(now+1), Pack(rec2), nil, u16(1))
 	q := a.query(a.aik, a.list)
 	q[7], q[8], q[9] = l[0], l[1], Pack(a.record, rec2)
 	id := do(t, "identity_verify", q...)
 	if num(id[1]) != 0 || num(id[2]) != 1 || len(fields(id[3])) != 2 || len(id[4]) != 0 || num(id[5]) != 2 {
 		t.Error("list with a second device")
 	}
-	l3 := do(t, "list_next", a.code, l[0], u64(now+2), nil, Pack(u16(2)), u16(1))
+	l3 := do(t, "list_next", a.code, a.aik, l[0], l[1], u64(now+2), nil, Pack(u16(2)), u16(1))
 	q = a.query(a.aik, l[0])
 	q[7], q[8] = l3[0], l3[1]
 	id = do(t, "identity_verify", q...)
@@ -265,9 +280,25 @@ func testAccount(t *testing.T) {
 		t.Error("removed device not reported")
 	}
 
+	// A server that adds its own device to the list does not get it signed.
+	forgedList := bytes.Clone(a.list)
+	forgedList[len(forgedList)-1]++
+	for name, tc := range map[string]struct {
+		code int
+		in   [][]byte
+	}{
+		"changed list":           {CodeSignature, [][]byte{a.code, a.aik, forgedList, a.listSig}},
+		"another account's key":  {CodeSignature, [][]byte{a.code, b.aik, a.list, a.listSig}},
+		"another account's code": {CodeArgument, [][]byte{b.code, a.aik, a.list, a.listSig}},
+	} {
+		if _, code := try("list_next", append(tc.in, u64(now), nil, nil, u16(1))...); code != tc.code {
+			t.Errorf("list_next, %s: %d, want %d", name, code, tc.code)
+		}
+	}
+
 	// Errors of identity_verify.
 	old := a.query(a.aik, l[0])
-	fork := do(t, "list_next", a.code, first.list, u64(now+9), Pack(rec2), nil, u16(1))
+	fork := do(t, "list_next", a.code, a.aik, first.list, first.listSig, u64(now+9), Pack(rec2), nil, u16(1))
 	forked := a.query(a.aik, l[0])
 	forked[7], forked[8] = fork[0], fork[1]
 	badSig := a.query(nil, nil)
@@ -280,17 +311,17 @@ func testAccount(t *testing.T) {
 		in   [][]byte
 	}{
 		"older list": {CodeListOlder, old}, "forked list": {CodeListFork, forked}, "bad signature": {CodeSignature, badSig},
-		"other key pinned": {CodeKeyChain, a.query(b.aik, nil)}, "other host": {CodeRefused, otherHost},
+		"other key pinned": {CodeKeyChain, a.query(b.aik, nil)}, "damaged pin": {CodeState, a.query(a.aik[1:], nil)}, "pinned list alone": {CodeState, a.query(nil, a.list)}, "other host": {CodeRefused, otherHost},
 	} {
 		if _, code := try("identity_verify", tc.in...); code != tc.code {
 			t.Errorf("%s: code %d, want %d", name, code, tc.code)
 		}
 	}
 	for name, in := range map[string][][]byte{
-		"unknown device removed": {a.code, a.list, u64(now), nil, Pack(u16(7)), u16(1)},
-		"no primary":             {a.code, a.list, u64(now), nil, nil, u16(9)},
-		"record of someone else": {a.code, a.list, u64(now), Pack(b.record), nil, u16(1)},
-		"wrong new id":           {a.code, a.list, u64(now), Pack(a.record), nil, u16(1)},
+		"unknown device removed": {a.code, a.aik, a.list, a.listSig, u64(now), nil, Pack(u16(7)), u16(1)},
+		"no primary":             {a.code, a.aik, a.list, a.listSig, u64(now), nil, nil, u16(9)},
+		"record of someone else": {a.code, a.aik, a.list, a.listSig, u64(now), Pack(b.record), nil, u16(1)},
+		"wrong new id":           {a.code, a.aik, a.list, a.listSig, u64(now), Pack(a.record), nil, u16(1)},
 	} {
 		if _, code := try("list_next", in...); code != CodeArgument {
 			t.Errorf("list_next, %s: code %d", name, code)
@@ -314,7 +345,7 @@ func testAccount(t *testing.T) {
 	n := newUser(t, "ignored")
 	n.id = a.id
 	n.record = do(t, "record_new", n.keys, a.id, u16(2), u64(now))[0]
-	l = do(t, "list_next", n.code, a.list, u64(now), Pack(n.record), Pack(u16(1)), u16(2))
+	l = do(t, "list_next", n.code, a.aik, a.list, a.listSig, u64(now), Pack(n.record), Pack(u16(1)), u16(2))
 	n.list, n.listSig = l[0], l[1]
 	r := do(t, "reset_sign", a.code, a.id, n.aik, n.list)
 	q = n.query(nil, nil)
@@ -404,7 +435,7 @@ func testAttachments(t *testing.T) {
 	if _, code := try("attachment_update", d[0], obj); code != CodeCorrupt {
 		t.Errorf("corrupt object: %d", code)
 	}
-	if _, code := try("attachment_finish", d[0]); code != CodeCorrupt {
+	if _, code := try("attachment_finish", d[0]); code != CodeArgument {
 		t.Errorf("finish after corruption: %d", code)
 	}
 	d = do(t, "attachment_decrypt", e[1], f[1], size)
@@ -416,10 +447,25 @@ func testAttachments(t *testing.T) {
 			t.Errorf("%s of 1 TB: %d", op, code)
 		}
 	}
+	// Corrupt objects do not use up the handles.
+	for range maxStreams + 1 {
+		d = do(t, "attachment_decrypt", e[1], f[1], size)
+		if _, code := try("attachment_update", d[0], obj); code != CodeCorrupt {
+			t.Fatalf("corrupt object: %d", code)
+		}
+	}
+	short := do(t, "attachment_encrypt", u64(5))[0]
+	if _, code := try("attachment_finish", short); code != CodeLength {
+		t.Errorf("file shorter than announced: %d", code)
+	}
+	long := do(t, "attachment_encrypt", u64(5))[0]
+	if _, code := try("attachment_update", long, make([]byte, 6)); code != CodeLength {
+		t.Errorf("file longer than announced: %d", code)
+	}
 	for range maxStreams {
 		do(t, "attachment_encrypt", u64(1))
 	}
-	if _, code := try("attachment_encrypt", u64(1)); code != CodeArgument {
+	if _, code := try("attachment_encrypt", u64(1)); code != CodeBusy {
 		t.Errorf("one stream too many: %d", code)
 	}
 	do(t, "attachment_free", u64(0))
@@ -466,7 +512,7 @@ func testLink(t *testing.T) {
 		t.Errorf("digits %s and %s", p2[1], n2[1])
 	}
 	rec := do(t, "link_record", p2[0], u16(2), u64(now))[0]
-	l := do(t, "list_next", a.code, a.list, u64(now+1), Pack(rec), nil, u16(1))
+	l := do(t, "list_next", a.code, a.aik, a.list, a.listSig, u64(now+1), Pack(rec), nil, u16(1))
 	want(t, string(do(t, "link_grant_open", n2[0], do(t, "link_grant_new", p2[0], []byte("{}"))[0])[0]), "{}")
 	f := do(t, "link_finish", keys, n2[0], a.aik, nil, l[0], l[1], Pack(a.record, rec))
 	if num(f[2]) != 2 || !bytes.Equal(f[1], rec) || !bytes.Equal(f[0], do(t, "self_new", keys, a.aik, rec)[0]) {
@@ -547,6 +593,49 @@ func TestMalformedInput(t *testing.T) {
 	}
 }
 
+// TestStrictInput: what a wrong caller gets, and that it is never anything but
+// a clean error.
+func TestStrictInput(t *testing.T) {
+	a, b := newUser(t, "alice"), newUser(t, "bob")
+	peer := b.peer()
+	k := fields(fields(b.otpks)[1])
+	wrongMagic := func(v []byte) []byte { v = bytes.Clone(v); v[0]++; return v }
+	rec3 := do(t, "record_new", a.keys, a.id, u16(3), u64(now))[0]
+	rec2 := do(t, "record_new", a.keys, a.id, u16(2), u64(now))[0]
+	for name, tc := range map[string]struct {
+		op string
+		in [][]byte
+	}{
+		"one field too many":         {"code_new", [][]byte{u8(1), nil}},
+		"no field":                   {"code_new", nil},
+		"flag of 2":                  {"next_generation", [][]byte{u32(1), u8(2)}},
+		"peer as self":               {"session_initiate", [][]byte{wrongMagic(a.self), peer, b.manifest, b.manifestSig, k[0], k[1], u32(0), u64(now), u32(1)}},
+		"self as peer":               {"session_initiate", [][]byte{a.self, wrongMagic(peer), b.manifest, b.manifestSig, k[0], k[1], u32(0), u64(now), u32(1)}},
+		"first record with id 2":     {"list_first", [][]byte{a.code, rec2, []byte("alice"), []byte("q.example.org"), u64(now)}},
+		"record with a skipped id":   {"list_next", [][]byte{a.code, a.aik, a.list, a.listSig, u64(now), Pack(rec3), nil, u16(1)}},
+		"33 prekeys":                 {"prekeys_new", [][]byte{a.self, u32(1), u64(now), u32(1), u32(1), u8(33)}},
+		"prekey ids that overflow":   {"prekeys_new", [][]byte{a.self, u32(1), u64(now), u32(1), u32(1<<32 - 2), u8(5)}},
+		"attachment without handle":  {"attachment_update", [][]byte{nil, nil}},
+		"attachment, unknown handle": {"attachment_update", [][]byte{u64(7), nil}},
+	} {
+		if _, code := try(tc.op, tc.in...); code != CodeArgument {
+			t.Errorf("%s: %d", name, code)
+		}
+	}
+	// A buffer one byte too small for a piece loses nothing.
+	file := make([]byte, 200_000)
+	e := do(t, "attachment_encrypt", u64(200_000))
+	in := Pack(e[0], file)
+	_, need, _ := Call("attachment_update", bytes.Clone(in), 0)
+	if _, _, code := Call("attachment_update", bytes.Clone(in), need-1); code != CodeBuffer {
+		t.Fatalf("code %d", code)
+	}
+	if _, _, code := Call("attachment_update", in, need); code != CodeOK {
+		t.Errorf("the piece was lost: %d", code)
+	}
+	do(t, "attachment_finish", e[0])
+}
+
 // FuzzCall: no input makes any function panic. CodeInternal is a caught panic.
 func FuzzCall(f *testing.F) {
 	a, b := conversation(f)
@@ -560,12 +649,12 @@ func FuzzCall(f *testing.F) {
 	}
 	slices.Sort(names)
 	index := func(name string) byte { return byte(slices.Index(names, name)) }
-	f.Add(index("session_open"), Pack(b.self, b.session, e))
+	f.Add(index("session_open"), Pack(b.self, b.session, e, u64(now)))
 	f.Add(index("envelope_open"), Pack(b.self, blob))
 	f.Add(index("session_seal"), Pack(a.self, a.session, []byte("y"), u32(0), u64(now)))
 	f.Add(index("identity_verify"), Pack(a.query(a.aik, a.list)...))
-	f.Add(index("session_choose"), Pack(Pack(a.info, b.info), u64(now)))
-	f.Add(index("list_next"), Pack(a.code, a.list, u64(now), nil, nil, u16(1)))
+	f.Add(index("session_choose"), Pack(Pack(a.info, b.info), u32(0), u64(now)))
+	f.Add(index("list_next"), Pack(a.code, a.aik, a.list, a.listSig, u64(now), nil, nil, u16(1)))
 	f.Fuzz(func(t *testing.T, op byte, in []byte) {
 		name := names[int(op)%len(names)]
 		if _, _, code := Call(name, bytes.Clone(in), 1<<24); code == CodeInternal {

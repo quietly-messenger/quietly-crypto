@@ -86,6 +86,18 @@ type Identity struct {
 // account keys, the signature of the list, its place after the pinned one, and
 // every device record.
 func VerifyIdentity(q *IdentityQuery) (*Identity, error) {
+	// What we stored ourselves comes first, so that damage to it does not look
+	// like a false answer of the server.
+	var old *List
+	if q.PinnedKey != nil && cryptocore.CheckCompositePublicKey(q.PinnedKey) != nil {
+		return nil, ErrPinned
+	}
+	if q.PinnedList != nil {
+		var err error
+		if old, err = ParseList(q.PinnedList); err != nil || q.PinnedKey == nil || old.UserID != q.UserID {
+			return nil, ErrPinned
+		}
+	}
 	if err := VerifyKeyChain(q.UserID, q.PinnedKey, q.Key, q.Resets); err != nil {
 		return nil, err
 	}
@@ -102,14 +114,7 @@ func VerifyIdentity(q *IdentityQuery) (*Identity, error) {
 	}
 	id.KeyChanged = q.PinnedKey != nil && !bytes.Equal(q.PinnedKey, q.Key)
 	id.ListChanged = true
-	if q.PinnedList != nil {
-		if q.PinnedKey == nil {
-			return nil, malformed("a pinned list without a pinned key")
-		}
-		old, err := ParseList(q.PinnedList)
-		if err != nil {
-			return nil, err
-		}
+	if old != nil {
 		switch {
 		case id.KeyChanged:
 			// A reset replaces everything, and the version is pinned per key.

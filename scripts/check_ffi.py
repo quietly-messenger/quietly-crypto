@@ -77,7 +77,7 @@ class User:
 
     def open(self, blob):
         env = call("envelope_open", self.me, blob)[0]
-        text, self.session, self.info = call("session_open", self.me, self.session, env)
+        text, self.session, self.info = call("session_open", self.me, self.session, env, NOW)
         return text
 
 
@@ -90,7 +90,7 @@ def messages():
     assert (sender, kind) == (a.id, b"\1")
     spk_id, otpk_id = unpack(initial)[3:]
     assert otpk_id == key[0]
-    text, b.session, b.info = call("session_respond", b.me, b.peer(a), env, spk_id, b.spk, otpk_id, key[2])
+    text, b.session, b.info = call("session_respond", b.me, b.peer(a), env, spk_id, b.spk, otpk_id, key[2], NOW)
     assert text.decode() == "привіт"
     for i in range(20):
         size = i * 2000
@@ -99,7 +99,7 @@ def messages():
     blob = a.seal(b"once")
     b.open(blob)
     env = call("envelope_open", b.me, blob)[0]
-    assert raw("session_open", pack([b.me, b.session, env]), 1 << 20)[0] == -22
+    assert raw("session_open", pack([b.me, b.session, env, NOW]), 1 << 20)[0] == -22
     assert raw("envelope_open", pack([a.me, blob]), 1 << 20)[0] == -20
 
 
@@ -126,6 +126,10 @@ def edges():
     f = LIB.quietly_v2_code_new
     assert f(None, 5, None, 0, None) < 0, "null pointers"
     assert f(None, -1, None, -1, None) < 0, "negative lengths"
+    n, out = ctypes.c_int(-7), ctypes.create_string_buffer(200)
+    for args in ((None, 5, out, 200), (None, 0, out, 200), (b"", -1, out, 200), (pack([u(1, 1)]), 5, out, -1)):
+        assert f(*args, ctypes.byref(n)) == -1 and n.value == 0, args[1:]
+    assert f(pack([u(1, 1)]), 5, None, 200, ctypes.byref(n)) == -2 and n.value > 0, "no output buffer"
 
 
 def surface():

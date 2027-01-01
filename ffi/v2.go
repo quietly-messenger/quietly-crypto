@@ -286,3 +286,8 @@ func quietly_v2_link_record(in *C.uchar, inLen C.int, out *C.uchar, outCap C.int
 func quietly_v2_link_grant_new(in *C.uchar, inLen C.int, out *C.uchar, outCap C.int, outLen *C.int) C.int {
 	return callV2("link_grant_new", in, inLen, out, outCap, outLen)
 }
+
+//export quietly_v2_session_mark
+func quietly_v2_session_mark(in *C.uchar, inLen C.int, out *C.uchar, outCap C.int, outLen *C.int) C.int {
+	return callV2("session_mark", in, inLen, out, outCap, outLen)
+}

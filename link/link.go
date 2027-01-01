@@ -113,19 +113,25 @@ type Account struct {
 	Host     string
 }
 
-// ValidName reports whether s can be a device name: 1 to 64 bytes of UTF-8
-// without control characters, line breaks and characters that change the
-// direction of text. The name is shown on a device of somebody else's choice.
+// ValidName reports whether s can be a device name: 1 to 64 bytes of UTF-8 with
+// something visible in it, and without control characters, line breaks and
+// characters that change the direction of text. The name is chosen by one side
+// and shown to the other.
 func ValidName(s string) bool {
 	if len(s) < 1 || len(s) > MaxName || !utf8.ValidString(s) {
 		return false
 	}
+	visible := false
 	for _, r := range s {
 		if unicode.In(r, unicode.Cc, unicode.Zl, unicode.Zp, unicode.Bidi_Control) {
 			return false
 		}
+		// The braille blank and the Hangul fillers are drawn as nothing.
+		if unicode.In(r, unicode.L, unicode.N, unicode.P, unicode.S) && r != 0x2800 && !unicode.Is(unicode.Other_Default_Ignorable_Code_Point, r) {
+			visible = true
+		}
 	}
-	return true
+	return visible
 }
 
 func offerHash(id, offer []byte) [32]byte {

@@ -16,7 +16,7 @@
 //	// Find the session by (env.UserID, env.DeviceID, env.Tag), never by the tag
 //	// alone. If there is none and env.Type is TypeInitial: env.Initial() tells
 //	// which prekeys to load; verify the sender's identity; then Respond.
-//	content, err := s.Open(self, env)
+//	content, err := s.Open(self, env, now)
 //	// commit the new state and the message in ONE transaction, then acknowledge
 //
 // Keys and nonces are derived from the state. A caller that loads one state
@@ -56,6 +56,8 @@ const (
 	MaxContent = 60000
 
 	maxGeneration = 1<<31 - 1
+	// clockToleranceMS is how far a time of our own may lie in the future.
+	clockToleranceMS = 5 * 60 * 1000
 )
 
 // Errors that a client tells apart (§5.6). Everything else means that the blob
@@ -68,10 +70,12 @@ var (
 	// acknowledged and not counted.
 	ErrDuplicate = errors.New("session: message was already decrypted")
 	// ErrKeyDropped means that the message is so late that its key may have been
-	// dropped. It counts towards a broken session.
+	// dropped. It counts towards a broken session, unless the client knows the
+	// envelope: a message that was read long ago can give this error too.
 	ErrKeyDropped = errors.New("session: message key is no longer stored")
-	// ErrOutOfReach means that a message is more than MaxAdvance ahead. The
-	// session is broken and has to be replaced (§6.4).
+	// ErrOutOfReach means that a message of a confirmed session is more than
+	// MaxAdvance ahead. The session is broken, and §5.6 says when to start
+	// over (§6.4).
 	ErrOutOfReach = errors.New("session: chain is out of reach")
 	// ErrWrongSession means that the envelope does not belong to this session.
 	ErrWrongSession = errors.New("session: envelope belongs to another session")
@@ -81,6 +85,9 @@ var (
 	// ErrUnanswered means that nobody answered this session in time. It can
 	// still decrypt, but a new one is needed for sending (§5.2).
 	ErrUnanswered = errors.New("session: unanswered for too long")
+	// ErrReceiveOnly means that the session comes from a restored old copy of the
+	// store and must not send: start a new one.
+	ErrReceiveOnly = errors.New("session: this session only receives")
 	// ErrNotForUs means that a sealed blob does not open with this device's key.
 	ErrNotForUs = errors.New("session: sealed blob does not open")
 	// ErrTooLong means that content does not fit into any size bucket.

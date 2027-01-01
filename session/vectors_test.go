@@ -78,11 +78,11 @@ func makeVectors(t *testing.T) *vectorFileData {
 			var err error
 			switch {
 			case m.From == "B":
-				got, err = sa.Open(a.self, must(Open(a.self, m.Blob)))
+				got, err = sa.Open(a.self, must(Open(a.self, m.Blob)), now)
 			case sb == nil:
 				sb, got, err = b.respond(a, m.Blob)
 			default:
-				got, err = sb.Open(b.self, must(Open(b.self, m.Blob)))
+				got, err = sb.Open(b.self, must(Open(b.self, m.Blob)), now)
 			}
 			if err != nil || string(got) != m.Text {
 				t.Fatalf("%q: %q, %v", m.Text, got, err)

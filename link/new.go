@@ -211,6 +211,16 @@ const (
 	greetedFixed = stateCommon + RevealSize + 32 + 32
 )
 
+// Wipe overwrites the secrets.
+func (n *New) Wipe() {
+	cryptocore.Wipe(n.secret[:])
+	cryptocore.Wipe(n.reveal[:])
+	cryptocore.Wipe(n.k2[:])
+	if n.lk != nil {
+		n.lk.Wipe()
+	}
+}
+
 // Export returns the state. It holds secrets.
 func (n *New) Export() []byte {
 	kind := byte(stateOffered)

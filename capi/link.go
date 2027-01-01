@@ -16,7 +16,9 @@ func (a *Args) deviceKeys() *account.DeviceKeys {
 	keys, err := account.NewDeviceKeys(b)
 	if err != nil {
 		a.bad = true
+		return nil
 	}
+	a.keys = append(a.keys, keys)
 	return keys
 }
 
@@ -25,7 +27,6 @@ func linkOfferNew(a *Args) ([][]byte, error) {
 	if err := a.done(); err != nil {
 		return nil, err
 	}
-	defer keys.Wipe()
 	if !link.ValidName(name) || !account.ValidHost(host) {
 		return nil, errArgument
 	}
@@ -33,6 +34,7 @@ func linkOfferNew(a *Args) ([][]byte, error) {
 	if err != nil {
 		return nil, err
 	}
+	defer n.Wipe()
 	return [][]byte{n.Export(), offer, code.Bytes(), slices.Clone(code.ID[:])}, nil
 }
 
@@ -45,6 +47,7 @@ func linkHelloOpen(a *Args) ([][]byte, error) {
 	if err != nil {
 		return nil, err
 	}
+	defer n.Wipe()
 	acc, digits, reveal, err := n.Hello(hello)
 	if err != nil {
 		return nil, err
@@ -61,6 +64,7 @@ func linkGrantOpen(a *Args) ([][]byte, error) {
 	if err != nil {
 		return nil, err
 	}
+	defer n.Wipe()
 	content, err := n.Grant(grant)
 	if err != nil {
 		return nil, err
@@ -85,6 +89,7 @@ func linkFinish(a *Args) ([][]byte, error) {
 	if err != nil {
 		return nil, err
 	}
+	defer n.Wipe()
 	id, own, record, err := n.Finish(keys, q)
 	if err != nil {
 		return nil, err
@@ -146,6 +151,7 @@ func linkHelloNew(a *Args) ([][]byte, error) {
 	if err != nil {
 		return nil, err
 	}
+	defer p.Wipe()
 	return [][]byte{p.Export(), hello}, nil
 }
 
@@ -158,6 +164,7 @@ func linkRevealOpen(a *Args) ([][]byte, error) {
 	if err != nil {
 		return nil, err
 	}
+	defer p.Wipe()
 	digits, err := p.Reveal(reveal)
 	if err != nil {
 		return nil, err
@@ -174,6 +181,7 @@ func linkRecord(a *Args) ([][]byte, error) {
 	if err != nil {
 		return nil, err
 	}
+	defer p.Wipe()
 	if device == 0 {
 		return nil, errArgument
 	}
@@ -193,6 +201,7 @@ func linkGrantNew(a *Args) ([][]byte, error) {
 	if err != nil {
 		return nil, err
 	}
+	defer p.Wipe()
 	if len(content) > link.MaxContent {
 		return nil, session.ErrTooLong
 	}

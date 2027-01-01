@@ -295,13 +295,80 @@ func TestFinishRefuses(t *testing.T) {
 	}
 }
 
+// TestKeyFromHello: the account key that the digits confirmed is the one that
+// counts, even if the server shows a valid chain to another one.
+func TestKeyFromHello(t *testing.T) {
+	x := start(t, systemEntropy{}, "laptop")
+	x.digits(t)
+	rec := must(x.p.Record(2, now))
+	q := x.a.answer(rec, false)
+	n := must(cryptocore.GenerateCompositeKey())
+	list := must(account.ParseList(q.List))
+	raw, sig, err := account.SignList(n, list)
+	if err != nil {
+		t.Fatal(err)
+	}
+	r := must(account.SignReset(x.a.aik, x.a.acc.UserID, n.PublicKey(), raw))
+	q.Key, q.Resets, q.List, q.ListSig = n.PublicKey(), []account.SignedReset{*r}, raw, sig
+	if _, _, _, err := x.n.Finish(x.keys, q); err != account.ErrKeyChain {
+		t.Errorf("another key than in the hello: %v", err)
+	}
+
+	// The same device under two ids, and another username.
+	twice := *list
+	rec3 := must(x.p.Record(3, now))
+	twice.NextDeviceID = 4
+	twice.Entries = append(twice.Entries[:2:2], entry(3, rec3))
+	renamed := *list
+	renamed.Username = "mallory"
+	for name, tc := range map[string]struct {
+		list    *account.List
+		records [][]byte
+	}{"twice": {&twice, [][]byte{x.a.record, rec, rec3}}, "renamed": {&renamed, [][]byte{x.a.record, rec}}} {
+		q := &account.IdentityQuery{Key: x.a.acc.Key, Records: tc.records}
+		if q.List, q.ListSig, err = account.SignList(x.a.aik, tc.list); err != nil {
+			t.Fatal(err)
+		}
+		if _, _, _, err := x.n.Finish(x.keys, q); err == nil {
+			t.Errorf("accepted: %s", name)
+		}
+	}
+}
+
+// TestHelloFromAnotherServer: the host in the hello must be the one the new
+// device talks to.
+func TestHelloFromAnotherServer(t *testing.T) {
+	x := start(t, systemEntropy{}, "laptop")
+	o := must(ReadOffer(x.code, x.offer))
+	o.code.Host = "other.example.org"
+	acc := x.a.acc
+	acc.Host = o.code.Host
+	_, hello, err := o.Hello(&acc)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, _, _, err := x.n.Hello(hello); err != ErrOtherServer {
+		t.Errorf("hello from another server: %v", err)
+	}
+}
+
+func TestWipe(t *testing.T) {
+	x := start(t, systemEntropy{}, "laptop")
+	x.digits(t)
+	x.n.Wipe()
+	x.p.Wipe()
+	if x.n.k2 != [32]byte{} || x.p.k2 != [32]byte{} || x.n.secret != [32]byte{} {
+		t.Error("keys are still there")
+	}
+}
+
 func TestNames(t *testing.T) {
 	for _, s := range []string{"a", strings.Repeat("й", 32), "Denys's Pixel 9", "👨‍👩‍👧"} {
 		if !ValidName(s) {
 			t.Errorf("%q is refused", s)
 		}
 	}
-	for _, s := range []string{"", strings.Repeat("a", 65), "a\nb", "a\x00", "a\u202eb", "a\u2028b", "\xff", "a\u0085"} {
+	for _, s := range []string{"", strings.Repeat("a", 65), "a\nb", "a\x00", "a\u202eb", "a\u2028b", "\xff", "a\u0085", "\u200b", "\u3164", "\u2060\u2060", "  ", "\u2800", "a\u061c"} {
 		if ValidName(s) {
 			t.Errorf("%q is accepted", s)
 		}
