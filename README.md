@@ -47,6 +47,7 @@ Protocol v2 (`quietly-server/api/v2/PROTOCOL.md`) is being added next to v1, and
 |---|---|
 | `cryptocore` | composite ML-DSA-65 + Ed25519 signatures, X25519 + ML-KEM-768 / 1024 key pairs, `LabelHash`, `KDF` |
 | `account` | account key, recovery code, device records, signed device list, resets, prekey manifests and bundles, safety number, request signatures; used by client and server |
+| `attachment` | photos and files: streaming encryption and decryption, padding, `ObjectSize`, `ValidObjectSize` for the server |
 | `pow` | `NewChallenge`, `SolveRegistration`, `Intro`: proof of work for registration and first contact |
 
 Known answers are in `*/testdata`. `scripts/check_vectors.py` recomputes them in Python without using this library.

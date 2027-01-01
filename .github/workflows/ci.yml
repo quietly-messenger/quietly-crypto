@@ -37,6 +37,7 @@ jobs:
             go test ./protocol -run '^$' -fuzz "$f" -fuzztime 10s
           done
           go test ./account -run '^$' -fuzz FuzzParsers -fuzztime 20s
+          go test ./attachment -run '^$' -fuzz FuzzDecrypt -fuzztime 10s
 
   # The known answers of protocol v2, recomputed by a second implementation that
   # shares no code with the library.
