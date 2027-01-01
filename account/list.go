@@ -5,6 +5,7 @@ import (
 	"encoding/base64"
 	"encoding/binary"
 	"strconv"
+	"strings"
 
 	"github.com/quietly-messenger/quietly-crypto/cryptocore"
 	"github.com/quietly-messenger/quietly-crypto/quietly"
@@ -234,8 +235,8 @@ func (l *List) CheckUpdate(next *List) error {
 }
 
 // checkSuccession holds between any two lists of one account: the name does not
-// change, a device keeps its record, and an id that was given out once is never
-// given out again.
+// change, a device keeps its record and does not go back to a lower suite (§15),
+// and an id that was given out once is never given out again.
 func (l *List) checkSuccession(next *List) error {
 	if next.UserID != l.UserID || next.Username != l.Username || next.Host != l.Host {
 		return malformed("device list belongs to another account")
@@ -255,8 +256,22 @@ func (l *List) checkSuccession(next *List) error {
 				return malformed("the record of device %d changed", e.DeviceID)
 			}
 		}
+		if next.suite(e.DeviceID) < l.suite(e.DeviceID) {
+			return malformed("device %d went back to a lower suite", e.DeviceID)
+		}
 	}
 	return nil
+}
+
+// suite is the highest suite of a device, 0 if it is not in the list.
+func (l *List) suite(deviceID uint16) uint16 {
+	var s uint16
+	for _, e := range l.Entries {
+		if e.DeviceID == deviceID {
+			s = max(s, e.Suite)
+		}
+	}
+	return s
 }
 
 // Removed returns the devices of l that are no longer in next. A client deletes
@@ -298,8 +313,8 @@ func ValidUsername(s string) bool {
 // ValidHost reports whether s can be a server name in a list or a request
 // signature: a lower-case DNS name or address, with a port if it is not 443.
 func ValidHost(s string) bool {
-	if len(s) < 1 || len(s) > 255 {
-		return false
+	if len(s) < 1 || len(s) > 255 || strings.HasSuffix(s, ":443") {
+		return false // one server has one spelling
 	}
 	for i := 0; i < len(s); i++ {
 		c := s[i]

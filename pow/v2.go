@@ -20,10 +20,13 @@ const (
 	// MaxDifficultyV2 is the most a server may ask for in v2. A client refuses
 	// more, so that a hostile server cannot make it compute without end.
 	MaxDifficultyV2 = 26
+	// MaxIntroDifficulty is the same for first contact, where the work is done
+	// for every message and device while the user waits. The usual value is 18.
+	MaxIntroDifficulty = 22
 )
 
 var (
-	// ErrDifficulty means that the difficulty is outside 0 to MaxDifficultyV2.
+	// ErrDifficulty means that the difficulty is negative or above the limit.
 	ErrDifficulty = errors.New("pow: difficulty out of range")
 	// ErrNotFound means that the search gave up. With an honest difficulty the
 	// chance of that is below 2^-90.
@@ -108,6 +111,9 @@ func (in *Intro) prefix() []byte {
 
 // Solve finds the nonce for a first contact.
 func (in *Intro) Solve(bits int) (uint64, error) {
+	if bits > MaxIntroDifficulty {
+		return 0, ErrDifficulty
+	}
 	prefix := in.prefix()
 	return search(bits, func(nonce uint64) [32]byte {
 		return sha256.Sum256(binary.BigEndian.AppendUint64(prefix, nonce))
@@ -116,7 +122,7 @@ func (in *Intro) Solve(bits int) (uint64, error) {
 
 // Verify checks the work of a first contact. The caller checks the timestamp.
 func (in *Intro) Verify(nonce uint64, bits int) bool {
-	if bits < 0 || bits > MaxDifficultyV2 {
+	if bits < 0 || bits > MaxIntroDifficulty {
 		return false
 	}
 	d := sha256.Sum256(binary.BigEndian.AppendUint64(in.prefix(), nonce))

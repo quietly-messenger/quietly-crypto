@@ -544,18 +544,18 @@ func TestServerRules(t *testing.T) {
 
 	n, stmt := f.reset()
 	pub, npub := f.aik.PublicKey(), n.aik.PublicKey()
-	if _, d, err := VerifyReset(pub, npub, f.list, stmt, n.raw, n.sig, n.record); err != nil || d.DeviceID != 2 {
+	if _, d, err := VerifyReset(nil, pub, npub, f.list, stmt, n.raw, n.sig, n.record); err != nil || d.DeviceID != 2 {
 		t.Errorf("reset: %v", err)
 	}
 	m, stmt2 := f.reset()
 	for name, err := range map[string]error{
-		"other old key": second(VerifyReset(npub, npub, f.list, stmt, n.raw, n.sig, n.record)),
-		"other new key": second(VerifyReset(pub, m.aik.PublicKey(), f.list, stmt, n.raw, n.sig, n.record)),
-		"other list":    second(VerifyReset(pub, npub, f.list, stmt, m.raw, m.sig, m.record)),
-		"other reset":   second(VerifyReset(pub, npub, f.list, stmt2, n.raw, n.sig, n.record)),
+		"other old key": second(VerifyReset(nil, npub, npub, f.list, stmt, n.raw, n.sig, n.record)),
+		"other new key": second(VerifyReset(nil, pub, m.aik.PublicKey(), f.list, stmt, n.raw, n.sig, n.record)),
+		"other list":    second(VerifyReset(nil, pub, npub, f.list, stmt, m.raw, m.sig, m.record)),
+		"other reset":   second(VerifyReset(nil, pub, npub, f.list, stmt2, n.raw, n.sig, n.record)),
 		"list signed by the old key": func() error {
 			raw, sig := f.signList(f.aik, n.list)
-			return second(VerifyReset(pub, npub, f.list, stmt, raw, sig, n.record))
+			return second(VerifyReset(nil, pub, npub, f.list, stmt, raw, sig, n.record))
 		}(),
 	} {
 		if err == nil {
