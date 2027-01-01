@@ -42,11 +42,11 @@ func FuzzPayload(f *testing.F) {
 			return
 		}
 		s := must(Import(stored))
-		if _, err := s.Open(p.b.self, e); err != nil && !bytes.Equal(s.Export(), stored) {
+		if _, err := s.Open(p.b.self, e, now); err != nil && !bytes.Equal(s.Export(), stored) {
 			t.Error("a failed message changed the session")
 		}
 		if info, err := e.Initial(); err == nil {
-			_, _, _ = Respond(p.b.self, e, p.a.dev, p.b.prekeys(info))
+			_, _, _ = Respond(p.b.self, e, p.a.dev, p.b.prekeys(info), now)
 		}
 	})
 }
@@ -73,7 +73,7 @@ func FuzzImport(f *testing.F) {
 			t.Fatal("not the same after a round trip")
 		}
 		for _, who := range []*party{p.a, p.b} {
-			_, _ = s.Open(who.self, e)
+			_, _ = s.Open(who.self, e, now)
 			if _, err := s.seal(&testEntropy{seed: "z"}, who.self, []byte("z"), 0, now); err == nil {
 				must(Import(s.Export()))
 			}

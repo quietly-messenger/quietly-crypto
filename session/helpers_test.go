@@ -123,7 +123,7 @@ func (p *party) respond(peer *party, blob []byte) (*Session, []byte, error) {
 	if err != nil {
 		return nil, nil, err
 	}
-	return Respond(p.self, e, peer.dev, p.prekeys(info))
+	return Respond(p.self, e, peer.dev, p.prekeys(info), now)
 }
 
 // pair is an established or half-established conversation.
@@ -188,7 +188,7 @@ func (p *pair) readA(blob []byte) ([]byte, error) {
 	if err != nil {
 		return nil, err
 	}
-	return p.sa.Open(p.a.self, e)
+	return p.sa.Open(p.a.self, e, now)
 }
 
 func (p *pair) readB(blob []byte) ([]byte, error) {
@@ -196,7 +196,7 @@ func (p *pair) readB(blob []byte) ([]byte, error) {
 	if err != nil {
 		return nil, err
 	}
-	return p.sb.Open(p.b.self, e)
+	return p.sb.Open(p.b.self, e, now)
 }
 
 func (p *pair) expect(read func([]byte) ([]byte, error), blob []byte, text string) {
