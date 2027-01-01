@@ -2,6 +2,7 @@ package account
 
 import (
 	"bytes"
+	"slices"
 
 	"github.com/quietly-messenger/quietly-crypto/quietly"
 )
@@ -125,13 +126,20 @@ func VerifyRestore(aikPub []byte, current *List, list, sig []byte, newRecords []
 // VerifyReset checks an identity reset (§3.6): the old key signed the change to
 // newKey and to exactly this list, the new key signed the list, and the list
 // contains only one device, which is new.
-func VerifyReset(oldKey, newKey []byte, current *List, reset *SignedReset, list, listSig, record []byte) (*List, *Device, error) {
+//
+// chain are all earlier resets of the account. Clients refuse a chain with a
+// repeated key or with more than MaxResets statements, and statements are kept
+// for good, so storing such a reset would make the account unusable.
+func VerifyReset(chain []SignedReset, oldKey, newKey []byte, current *List, reset *SignedReset, list, listSig, record []byte) (*List, *Device, error) {
 	r, err := reset.Verify()
 	if err != nil {
 		return nil, nil, err
 	}
 	if r.UserID != current.UserID || !bytes.Equal(r.OldKey, oldKey) || !bytes.Equal(r.NewKey, newKey) || r.ListHash != ListHash(list) {
 		return nil, nil, malformed("the reset statement is about something else")
+	}
+	if err := VerifyKeyChain(current.UserID, nil, newKey, append(slices.Clone(chain), *reset)); err != nil {
+		return nil, nil, err
 	}
 	next, added, err := VerifyNextList(newKey, current, list, listSig, [][]byte{record})
 	if err != nil {
