@@ -30,7 +30,7 @@ func TestSessionPersistenceEndToEnd(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	bob, firstPT, err := responderSession(ikB, spkB, otpkB, initial)
+	bob, firstPT, err := responderSession(ikB, spkB, otpkB, initial, ikA.DHPub, ikA.SigPub)
 	if err != nil {
 		t.Fatal(err)
 	}
