@@ -33,7 +33,18 @@ type Envelope struct {
 	Type     byte
 	Tag      Tag
 
-	inner []byte
+	inner   []byte
+	payload []byte
+}
+
+// Payload returns the opened payload, for callers that cannot hold an Envelope
+// between Open and Session.Open. ParseEnvelope reads it back.
+func (e *Envelope) Payload() []byte { return e.payload }
+
+// ParseEnvelope restores an envelope from its payload. It checks the same as
+// Open, except that it cannot know whether the payload came from a sealed blob.
+func ParseEnvelope(self *Self, payload []byte) (*Envelope, error) {
+	return parsePayload(self, payload)
 }
 
 func sealedKeys(ss, dh, ePub, ct, idkPub []byte, user account.UserID, device uint16) (kEnc, kNonce []byte, err error) {
@@ -148,7 +159,7 @@ func parsePayload(self *Self, p []byte) (*Envelope, error) {
 	if len(p) < payloadFixed || p[0] != quietly.VersionByteV2 || uint64(binary.BigEndian.Uint32(p[45:])) != uint64(len(p)-payloadFixed) {
 		return nil, malformed("malformed sealed payload")
 	}
-	e := &Envelope{DeviceID: binary.BigEndian.Uint16(p[17:]), Type: p[36], inner: p[payloadFixed:]}
+	e := &Envelope{DeviceID: binary.BigEndian.Uint16(p[17:]), Type: p[36], inner: p[payloadFixed:], payload: p}
 	copy(e.UserID[:], p[1:])
 	copy(e.Tag[:], p[37:])
 	for _, c := range p[19:36] { // session_type and group_id

@@ -124,7 +124,7 @@ check_abi() {
   fi
 
   local sym
-  for sym in quietly_session_export quietly_session_import quietly_version quietly_seal_sender; do
+  for sym in quietly_session_export quietly_session_import quietly_version quietly_seal_sender quietly_v2_session_open quietly_v2_identity_verify; do
     grep -qx "$sym" "$tmp/nm_syms" || fail "$so: missing exported symbol $sym"
   done
 

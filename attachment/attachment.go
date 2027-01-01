@@ -174,6 +174,10 @@ func (e *Encryptor) Update(p []byte) ([]byte, error) {
 	return e.fill(p, nil), nil
 }
 
+// Rest returns how many encrypted bytes Finish will return, given that the whole
+// file has been passed to Update.
+func (e *Encryptor) Rest() int { return int(objectSize(e.todo)) }
+
 // Finish pads the file and returns the remaining encrypted bytes and the digest
 // of the whole object.
 func (e *Encryptor) Finish() (rest, digest []byte, err error) {

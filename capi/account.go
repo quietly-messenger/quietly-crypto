@@ -1,0 +1,488 @@
+package capi
+
+import (
+	"bytes"
+	"encoding/base64"
+	"encoding/binary"
+	"slices"
+
+	"github.com/quietly-messenger/quietly-crypto/account"
+	"github.com/quietly-messenger/quietly-crypto/cryptocore"
+	"github.com/quietly-messenger/quietly-crypto/pow"
+	"github.com/quietly-messenger/quietly-crypto/quietly"
+	"github.com/quietly-messenger/quietly-crypto/session"
+)
+
+// Two opaque values stand for a device, so that the client does not assemble an
+// identity from parts:
+//
+//	self: this device with its private keys. Made by self_new.
+//	peer: another device whose record was found in a verified list. Made by
+//	      identity_verify.
+//
+// Both belong in the client's encrypted database.
+const (
+	selfSize = 1 + 16 + 2 + 32 + account.DeviceKeysSize
+	peerSize = 1 + 16 + 2 + 32 + cryptocore.Hybrid768PublicSize + account.PublicKeySize
+
+	selfMagic = 0x51
+	peerMagic = 0x52
+)
+
+type self struct {
+	*session.Self
+	keys *account.DeviceKeys
+}
+
+func (a *Args) self() *self {
+	b := a.Fixed(selfSize)
+	if a.bad {
+		return nil
+	}
+	keys, err := account.NewDeviceKeys(b[51:])
+	if err != nil || b[0] != selfMagic {
+		a.bad = true
+		return nil
+	}
+	return &self{keys: keys, Self: &session.Self{
+		UserID: account.UserID(b[1:17]), DeviceID: binary.BigEndian.Uint16(b[17:]), Ident: account.DeviceIdent(b[19:51]), IDK: keys.IDK,
+	}}
+}
+
+func packPeer(d *account.Device) []byte {
+	b := append(make([]byte, 0, peerSize), peerMagic)
+	b = append(b, d.UserID[:]...)
+	b = binary.BigEndian.AppendUint16(b, d.DeviceID)
+	b = append(b, d.Ident[:]...)
+	b = append(b, d.IDK.Bytes()...)
+	return append(b, d.DSK...)
+}
+
+func (a *Args) peer() *account.Device {
+	b := a.Fixed(peerSize)
+	if a.bad {
+		return nil
+	}
+	const dsk = 51 + cryptocore.Hybrid768PublicSize
+	idk, err := cryptocore.ParseHybrid768Public(b[51:dsk])
+	if err != nil || b[0] != peerMagic {
+		a.bad = true
+		return nil
+	}
+	return &account.Device{
+		UserID: account.UserID(b[1:17]), DeviceID: binary.BigEndian.Uint16(b[17:]), Ident: account.DeviceIdent(b[19:51]),
+		IDK: idk, DSK: slices.Clone(b[dsk:]),
+	}
+}
+
+// codeKind maps the kind of a code to its size: 1 is a recovery code, 2 an
+// invite.
+func (a *Args) codeKind() int {
+	switch a.u8() {
+	case 1:
+		return account.RecoveryCodeSize
+	case 2:
+		return account.InviteCodeSize
+	}
+	a.bad = true
+	return 0
+}
+
+func (a *Args) recoveryCode() []byte { return a.Fixed(account.RecoveryCodeSize) }
+
+func codeNew(a *Args) ([][]byte, error) {
+	n := a.codeKind()
+	if err := a.done(); err != nil {
+		return nil, err
+	}
+	code, text, err := account.NewCode(n)
+	return [][]byte{code, []byte(text)}, err
+}
+
+func codeParse(a *Args) ([][]byte, error) {
+	n, text := a.codeKind(), a.string()
+	if err := a.done(); err != nil {
+		return nil, err
+	}
+	code, err := account.ParseCode(text, n)
+	if err != nil {
+		return nil, errTyping
+	}
+	return [][]byte{code}, nil
+}
+
+func codeFormat(a *Args) ([][]byte, error) {
+	code := a.Bytes()
+	if err := a.done(); err != nil {
+		return nil, err
+	}
+	text, err := account.FormatCode(code)
+	if err != nil {
+		return nil, errArgument
+	}
+	return [][]byte{[]byte(text)}, nil
+}
+
+func accountKey(a *Args) ([][]byte, error) {
+	code := a.recoveryCode()
+	if err := a.done(); err != nil {
+		return nil, err
+	}
+	key, err := account.KeyFromRecoveryCode(code)
+	if err != nil {
+		return nil, err
+	}
+	defer key.Wipe()
+	id, err := account.DeriveUserID(key.PublicKey())
+	return [][]byte{key.PublicKey(), id[:]}, err
+}
+
+func fingerprint(a *Args) ([][]byte, error) {
+	id, aik := a.id(), a.Fixed(account.PublicKeySize)
+	if err := a.done(); err != nil {
+		return nil, err
+	}
+	fp, err := account.AccountFingerprint(id, aik)
+	return [][]byte{fp[:]}, err
+}
+
+func deviceNew(a *Args) ([][]byte, error) {
+	if err := a.done(); err != nil {
+		return nil, err
+	}
+	keys, err := account.GenerateDeviceKeys()
+	if err != nil {
+		return nil, err
+	}
+	defer keys.Wipe()
+	return [][]byte{keys.Bytes(), keys.DSK.PublicKey(), keys.IDK.Public().Bytes()}, nil
+}
+
+func recordNew(a *Args) ([][]byte, error) {
+	kb, id, device, created := a.Fixed(account.DeviceKeysSize), a.id(), a.u16(), a.u64()
+	if err := a.done(); err != nil {
+		return nil, err
+	}
+	keys, err := account.NewDeviceKeys(kb)
+	if err != nil {
+		return nil, err
+	}
+	defer keys.Wipe()
+	rec, err := keys.Record(id, device, created)
+	if err != nil {
+		return nil, errArgument
+	}
+	return [][]byte{rec}, nil
+}
+
+func selfNew(a *Args) ([][]byte, error) {
+	kb, aik, record := a.Fixed(account.DeviceKeysSize), a.Fixed(account.PublicKeySize), a.Bytes()
+	if err := a.done(); err != nil {
+		return nil, err
+	}
+	keys, err := account.NewDeviceKeys(kb)
+	if err != nil {
+		return nil, err
+	}
+	defer keys.Wipe()
+	r, err := account.ParseRecord(record)
+	if err != nil {
+		return nil, err
+	}
+	if !bytes.Equal(r.DSK, keys.DSK.PublicKey()) || !bytes.Equal(r.IDK.Bytes(), keys.IDK.Public().Bytes()) {
+		return nil, errArgument
+	}
+	fp, err := account.AccountFingerprint(r.UserID, aik)
+	if err != nil {
+		return nil, err
+	}
+	ident := account.NewDeviceIdent(fp, r.DeviceID, account.RecordHash(record))
+	b := append(make([]byte, 0, selfSize), selfMagic)
+	b = append(b, r.UserID[:]...)
+	b = binary.BigEndian.AppendUint16(b, r.DeviceID)
+	b = append(b, ident[:]...)
+	return [][]byte{append(b, kb...)}, nil
+}
+
+func signList(code []byte, l *account.List) ([][]byte, error) {
+	key, err := account.KeyFromRecoveryCode(code)
+	if err != nil {
+		return nil, err
+	}
+	defer key.Wipe()
+	raw, sig, err := account.SignList(key, l)
+	if err != nil {
+		return nil, errArgument
+	}
+	return [][]byte{raw, sig}, nil
+}
+
+func listFirst(a *Args) ([][]byte, error) {
+	code, record, username, host, issued := a.recoveryCode(), a.Bytes(), a.string(), a.string(), a.u64()
+	if err := a.done(); err != nil {
+		return nil, err
+	}
+	r, err := account.ParseRecord(record)
+	if err != nil {
+		return nil, errArgument
+	}
+	key, err := account.KeyFromRecoveryCode(code)
+	if err != nil {
+		return nil, err
+	}
+	defer key.Wipe()
+	if id, err := account.DeriveUserID(key.PublicKey()); err != nil || id != r.UserID || r.DeviceID != 1 {
+		return nil, errArgument
+	}
+	return signList(code, &account.List{
+		UserID: r.UserID, Version: 1, IssuedAt: issued, NextDeviceID: 2, Username: username, Host: host,
+		Entries: []account.ListEntry{{DeviceID: 1, Primary: true, Suite: quietly.SuiteV2, RecordHash: account.RecordHash(record)}},
+	})
+}
+
+// listNext makes the list after current: some devices go, some come, and one is
+// the primary. It serves linking, removing, refreshing, a restore and a reset.
+func listNext(a *Args) ([][]byte, error) {
+	code, raw, issued, add, remove, primary := a.recoveryCode(), a.Bytes(), a.u64(), a.List(), a.List(), a.u16()
+	gone := map[uint16]bool{}
+	for _, r := range remove {
+		if len(r) != 2 {
+			a.bad = true
+			break
+		}
+		gone[binary.BigEndian.Uint16(r)] = true
+	}
+	if err := a.done(); err != nil {
+		return nil, err
+	}
+	cur, err := account.ParseList(raw)
+	if err != nil {
+		return nil, errArgument
+	}
+	for id := range gone {
+		if !cur.Has(id) {
+			return nil, errArgument
+		}
+	}
+	next := *cur
+	next.Version++
+	next.IssuedAt = issued
+	next.Entries = nil
+	for _, e := range cur.Entries {
+		if !gone[e.DeviceID] {
+			next.Entries = append(next.Entries, e)
+		}
+	}
+	for _, rec := range add {
+		r, err := account.ParseRecord(rec)
+		if err != nil || r.UserID != cur.UserID || r.DeviceID != next.NextDeviceID {
+			return nil, errArgument
+		}
+		next.Entries = append(next.Entries, account.ListEntry{DeviceID: r.DeviceID, Suite: quietly.SuiteV2, RecordHash: account.RecordHash(rec)})
+		next.NextDeviceID++
+	}
+	for i := range next.Entries {
+		next.Entries[i].Primary = next.Entries[i].DeviceID == primary
+	}
+	if cur.CheckNext(&next) != nil {
+		return nil, errArgument
+	}
+	return signList(code, &next)
+}
+
+func listInfo(a *Args) ([][]byte, error) {
+	raw := a.Bytes()
+	if err := a.done(); err != nil {
+		return nil, err
+	}
+	l, err := account.ParseList(raw)
+	if err != nil {
+		return nil, err
+	}
+	return listFields(l, raw), nil
+}
+
+func listFields(l *account.List, raw []byte) [][]byte {
+	hash := account.ListHash(raw)
+	var devices [][]byte
+	for i, e := range l.Entries {
+		if i == 0 || l.Entries[i-1].DeviceID != e.DeviceID {
+			devices = append(devices, Pack(u16(e.DeviceID), flag(e.Primary)))
+		}
+	}
+	return [][]byte{u32(l.Version), hash[:], []byte(account.ListRef(l.Version, hash)), u64(l.IssuedAt), u16(l.NextDeviceID),
+		[]byte(l.Username), []byte(l.Host), Pack(devices...)}
+}
+
+func resetSign(a *Args) ([][]byte, error) {
+	code, id, newKey, newList := a.recoveryCode(), a.id(), a.Fixed(account.PublicKeySize), a.Bytes()
+	if err := a.done(); err != nil {
+		return nil, err
+	}
+	key, err := account.KeyFromRecoveryCode(code)
+	if err != nil {
+		return nil, err
+	}
+	defer key.Wipe()
+	r, err := account.SignReset(key, id, newKey, newList)
+	if err != nil {
+		return nil, errArgument
+	}
+	return [][]byte{r.Statement, r.Signature}, nil
+}
+
+func deleteSign(a *Args) ([][]byte, error) {
+	code, id, at := a.recoveryCode(), a.id(), a.u64()
+	if err := a.done(); err != nil {
+		return nil, err
+	}
+	key, err := account.KeyFromRecoveryCode(code)
+	if err != nil {
+		return nil, err
+	}
+	defer key.Wipe()
+	sig, err := account.SignDelete(key, id, at)
+	return [][]byte{sig}, err
+}
+
+func deleteVerify(a *Args) ([][]byte, error) {
+	aik, id, at, sig := a.Fixed(account.PublicKeySize), a.id(), a.u64(), a.Bytes()
+	if err := a.done(); err != nil {
+		return nil, err
+	}
+	return nil, account.VerifyDelete(aik, id, at, sig)
+}
+
+func (a *Args) identityQuery() *account.IdentityQuery {
+	q := &account.IdentityQuery{
+		UserID: a.id(), Host: a.string(), Username: a.string(), PinnedKey: a.Optional(), PinnedList: a.Optional(), Key: a.Bytes(),
+	}
+	a.records(2, func(r *Args) {
+		q.Resets = append(q.Resets, account.SignedReset{Statement: r.Bytes(), Signature: r.Bytes()})
+	})
+	q.List, q.ListSig, q.Records = a.Bytes(), a.Bytes(), a.List()
+	return q
+}
+
+func identityFields(id *account.Identity, raw []byte) [][]byte {
+	var devices [][]byte
+	for _, d := range id.Devices {
+		devices = append(devices, Pack(u16(d.DeviceID), flag(d.Primary), u64(d.CreatedAt), slices.Clone(d.Ident[:]), packPeer(d)))
+	}
+	out := [][]byte{slices.Clone(id.Fingerprint[:]), flag(id.KeyChanged), flag(id.ListChanged), Pack(devices...), ids(id.Removed)}
+	return append(out, listFields(id.List, raw)...)
+}
+
+func identityVerify(a *Args) ([][]byte, error) {
+	q := a.identityQuery()
+	if err := a.done(); err != nil {
+		return nil, err
+	}
+	id, err := account.VerifyIdentity(q)
+	if err != nil {
+		return nil, err
+	}
+	return identityFields(id, q.List), nil
+}
+
+func recoveryCheck(a *Args) ([][]byte, error) {
+	code, q := a.recoveryCode(), a.identityQuery()
+	if err := a.done(); err != nil {
+		return nil, err
+	}
+	status, key, id, err := account.CheckRecoveryCode(code, q)
+	if err != nil {
+		return nil, err
+	}
+	if key != nil {
+		key.Wipe()
+	}
+	return append([][]byte{u8(byte(status))}, identityFields(id, q.List)...), nil
+}
+
+func prekeysNew(a *Args) ([][]byte, error) {
+	self, manifestID, created, spkID, otpkID, count := a.self(), a.u32(), a.u64(), a.u32(), a.u32(), a.u8()
+	if err := a.done(); err != nil {
+		return nil, err
+	}
+	defer self.keys.Wipe()
+	if count > account.MaxOneTimePrekeys || spkID == 0 || otpkID == 0 || otpkID+uint32(count) < otpkID {
+		return nil, errArgument
+	}
+	spk, err := cryptocore.GenerateHybrid1024()
+	if err != nil {
+		return nil, err
+	}
+	defer spk.Wipe()
+	m := &account.Manifest{UserID: self.UserID, DeviceID: self.DeviceID, ManifestID: manifestID, CreatedAt: created,
+		SignedPrekey: account.PrekeyPublic{ID: spkID, Key: spk.Public()}}
+	var oneTime [][]byte
+	for i := range uint32(count) {
+		k, err := cryptocore.GenerateHybrid1024()
+		if err != nil {
+			return nil, err
+		}
+		pub := k.Public().Bytes()
+		m.OneTime = append(m.OneTime, account.OneTimeEntry{ID: otpkID + i, Hash: account.OneTimeHash(pub)})
+		oneTime = append(oneTime, Pack(u32(otpkID+i), pub, k.Bytes()))
+		k.Wipe()
+	}
+	raw, sig, err := account.SignManifest(self.keys.DSK, m)
+	return [][]byte{raw, sig, spk.Bytes(), Pack(oneTime...)}, err
+}
+
+func safetyNumber(a *Args) ([][]byte, error) {
+	x, y := account.Fingerprint(a.hash()), account.Fingerprint(a.hash())
+	if err := a.done(); err != nil {
+		return nil, err
+	}
+	return [][]byte{[]byte(account.SafetyNumber(x, y)), account.SafetyCode(x, y)}, nil
+}
+
+func safetyMatch(a *Args) ([][]byte, error) {
+	scanned, x, y := a.Bytes(), account.Fingerprint(a.hash()), account.Fingerprint(a.hash())
+	if err := a.done(); err != nil {
+		return nil, err
+	}
+	return [][]byte{flag(account.MatchSafetyCode(scanned, x, y))}, nil
+}
+
+func requestSign(a *Args) ([][]byte, error) {
+	self, host, method, path, at, body := a.self(), a.string(), a.string(), a.string(), a.u64(), a.Bytes()
+	if err := a.done(); err != nil {
+		return nil, err
+	}
+	defer self.keys.Wipe()
+	nonce, err := account.NewRequestNonce()
+	if err != nil {
+		return nil, err
+	}
+	if at > 1<<63-1 {
+		return nil, errArgument
+	}
+	r := account.Request{Host: host, Method: method, Path: path, TimestampMS: int64(at), Nonce: nonce, Body: body}
+	sig, err := r.Sign(self.keys.DSK)
+	if err != nil {
+		return nil, errArgument
+	}
+	return [][]byte{[]byte(nonce), []byte(base64.RawURLEncoding.EncodeToString(sig))}, nil
+}
+
+func powRegister(a *Args) ([][]byte, error) {
+	challenge, username, bits := a.Fixed(pow.ChallengeSize), a.string(), a.u32()
+	if err := a.done(); err != nil {
+		return nil, err
+	}
+	n, err := pow.SolveRegistration(challenge, username, int(min(bits, 1000)))
+	return [][]byte{u64(n)}, err
+}
+
+func powIntro(a *Args) ([][]byte, error) {
+	in := pow.Intro{TimestampMS: a.u64(), UserID: a.id(), DeviceID: a.u16(), Sealed: a.Bytes()}
+	bits := a.u32()
+	if err := a.done(); err != nil {
+		return nil, err
+	}
+	n, err := in.Solve(int(min(bits, 1000)))
+	return [][]byte{u64(n)}, err
+}
