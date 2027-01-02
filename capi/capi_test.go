@@ -11,6 +11,7 @@ import (
 	"sync"
 	"testing"
 
+	"github.com/quietly-messenger/quietly-crypto/account"
 	"github.com/quietly-messenger/quietly-crypto/link"
 	"github.com/quietly-messenger/quietly-crypto/session"
 )
@@ -323,6 +324,36 @@ func testAccount(t *testing.T) {
 
 	record := func(id uint16) []byte { return do(t, "record_new", keys2, a.id, u16(id), u64(now))[0] }
 
+	// The last numbers that a skip can use, and the first that it cannot.
+	edge := func(version uint32, next uint16) (list, sig []byte) {
+		key, err := account.KeyFromRecoveryCode(a.code)
+		if err != nil {
+			t.Fatal(err)
+		}
+		e, err := account.ParseList(a.list)
+		if err != nil {
+			t.Fatal(err)
+		}
+		e.Version, e.NextDeviceID = version, next
+		if list, sig, err = account.SignList(key, e); err != nil {
+			t.Fatal(err)
+		}
+		return list, sig
+	}
+	for _, tc := range []struct {
+		version uint32
+		next    uint16
+		code    int
+	}{{1<<32 - 101, 65435, 0}, {1<<32 - 100, 2, CodeArgument}, {1, 65436, CodeArgument}, {1, 65500, CodeArgument}} {
+		raw, sig := edge(tc.version, tc.next)
+		if _, code := try("list_next", a.code, a.aik, raw, sig, u64(now), Pack(record(tc.next+99)), Pack(u16(1)), u16(tc.next+99), u8(1)); code != tc.code {
+			t.Errorf("skip from version %d, next id %d: %d, want %d", tc.version, tc.next, code, tc.code)
+		}
+	}
+	farList, farSig := edge(1002, 2)
+	far := a.query(a.aik, a.list)
+	far[7], far[8] = farList, farSig
+
 	// Errors of identity_verify.
 	old := a.query(a.aik, l[0])
 	fork := do(t, "list_next", a.code, a.aik, first.list, first.listSig, u64(now+9), Pack(rec2), nil, u16(1), u8(0))
@@ -337,7 +368,7 @@ func testAccount(t *testing.T) {
 		code int
 		in   [][]byte
 	}{
-		"older list": {CodeListOlder, old}, "forked list": {CodeListFork, forked}, "bad signature": {CodeSignature, badSig},
+		"older list": {CodeListOlder, old}, "jump": {CodeListJump, far}, "forked list": {CodeListFork, forked}, "bad signature": {CodeSignature, badSig},
 		"other key pinned": {CodeKeyChain, a.query(b.aik, nil)}, "damaged pin": {CodeState, a.query(a.aik[1:], nil)}, "pinned list alone": {CodeState, a.query(nil, a.list)}, "other host": {CodeRefused, otherHost},
 	} {
 		if _, code := try("identity_verify", tc.in...); code != tc.code {

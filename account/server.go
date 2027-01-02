@@ -111,7 +111,9 @@ func addedDevices(aikPub []byte, current, next *List, records [][]byte) ([]*Devi
 //
 // The list may add more devices than the one that asks. After a server was set
 // back to a backup, the primary sends its current list again in this way, and
-// that list can name devices that were linked since then (§14.2).
+// that list can name devices that were linked since then (§14.2). So look for
+// the one that asks by its id: the new devices come in the order of their
+// records, and a linked computer that restores is not among them.
 func VerifyRestore(aikPub []byte, current *List, list, sig []byte, newRecords [][]byte, device uint16) (*List, []*Device, error) {
 	next, added, err := VerifyNextList(aikPub, current, list, sig, newRecords)
 	if err != nil {

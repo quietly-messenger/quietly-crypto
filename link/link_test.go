@@ -234,6 +234,11 @@ func TestRefused(t *testing.T) {
 			t.Errorf("code with the name %q is accepted", name)
 		}
 	}
+	bad := *x.code
+	bad.Host = "Q.example.org"
+	if _, err := ParseCode(bad.Bytes(), host); err == nil || err == ErrOtherServer {
+		t.Errorf("code with an invalid host: %v", err)
+	}
 	for n := range len(code) {
 		if _, err := ParseCode(code[:n], host); err == nil {
 			t.Errorf("code of %d bytes is accepted", n)
@@ -390,7 +395,7 @@ func TestWipe(t *testing.T) {
 }
 
 func TestNames(t *testing.T) {
-	for _, s := range []string{"a", strings.Repeat("й", 32), "Denys's Pixel 9", "👨‍👩‍👧", "\u2800", "!", "\u3164a"} {
+	for _, s := range []string{"a", strings.Repeat("й", 32), "Denys's Pixel 9", "👨‍👩‍👧", "\u2800", "!", "2027", "٣", "\u3164a"} {
 		if !ValidName(s) {
 			t.Errorf("%q is refused", s)
 		}

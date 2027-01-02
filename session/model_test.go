@@ -1325,6 +1325,20 @@ func TestAttacks(t *testing.T) {
 		}
 		check(t, w, 1, t0, 26)
 	})
+	t.Run("a forged receipt for a message that a forger caught", func(t *testing.T) {
+		w := newWorld(3)
+		t0 := w.now
+		s := w.forge(1, 10, nil, text)
+		w.tick(6)
+		id := w.c[1].user('t')
+		w.tick(6)
+		if w.stats["into-forged"] == 0 {
+			t.Fatal("the forger caught nothing")
+		}
+		w.forgeIn(1, s, content{kind: 'R', id: id})
+		w.tick(6 * 24 * 3)
+		check(t, w, 1, t0, 48)
+	})
 	t.Run("forged messages use up the answers of a day", func(t *testing.T) {
 		w := newWorld(23)
 		establish(w)
