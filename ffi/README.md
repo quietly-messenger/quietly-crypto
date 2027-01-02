@@ -93,7 +93,7 @@ matches the generated header exactly, and the header/COMMIT files exist.
 **Why 16 KB:** Play requires 16 KB page support for apps targeting
 targetSdk 35+ (and 16 KB devices are shipping). For a `c-shared` library this
 is an ELF property — the maximum page size the linker assumes — not a code
-change; Go 1.26's runtime is ready (`go.mod`), and the Makefile passes
+change; Go's runtime is ready (`go.mod`), and the Makefile passes
 `-extldflags=-Wl,-z,max-page-size=16384`. Without the flag the binary links
 mis-aligned and is silently wrong on 16 KB devices, which is exactly what
 `android-check` catches.
