@@ -4,6 +4,7 @@ import (
 	"crypto/sha256"
 	"encoding/base64"
 	"encoding/binary"
+	"slices"
 	"strconv"
 	"strings"
 
@@ -15,12 +16,6 @@ import (
 const (
 	MaxDevices     = 5
 	MaxListEntries = 10
-	// MaxListJump is how many versions a list may move at once.
-	MaxListJump = 1000
-	// RestoreStep is how much the version and next_device_id grow when the
-	// device that signs cannot know whether it has the newest list (§3.5). The
-	// server adds it to the versions of the tokens that a reset replaces (§3.6).
-	RestoreStep = 100
 
 	listFixedSize = 1 + 2 + 16 + 4 + 8 + 2 // everything before the username
 	listEntrySize = 2 + 1 + 2 + 32
@@ -214,37 +209,41 @@ func (l *List) Has(deviceID uint16) bool {
 	return false
 }
 
-// CheckUpdate checks that next may follow l (§3.3), for the server and for a
-// contact's client alike. Versions may be skipped, but at most MaxListJump of
-// them: a contact may have missed some, a restore skips RestoreStep, and a
-// server that was set back to a backup has lost some. It does not check any
-// signature.
-func (l *List) CheckUpdate(next *List) error {
-	if next.Version <= l.Version {
-		return ErrListOlder
-	}
-	if next.Version-l.Version > MaxListJump {
-		return ErrListJump
-	}
-	return l.checkSuccession(next)
-}
-
-// checkSuccession holds between any two lists of one account: the name does not
-// change, a device keeps its record and does not go back to a lower suite (§15),
-// and an id that was given out once is never given out again.
-func (l *List) checkSuccession(next *List) error {
-	if next.UserID != l.UserID || next.Username != l.Username || next.Host != l.Host {
-		return malformed("device list belongs to another account")
+// CheckNext checks that next may replace l on the server (§3.3). Both are lists
+// under one account key; after a reset nothing but the names is compared. The
+// version may jump by any amount: whoever restores does not know the newest one,
+// and a server that was set back has lost some. It does not check any signature.
+func (l *List) CheckNext(next *List) error {
+	if err := l.CheckUpdate(next, nil); err != nil {
+		return err
 	}
 	if next.NextDeviceID < l.NextDeviceID {
 		return malformed("next_device_id decreased")
 	}
 	for _, e := range next.Entries {
-		if e.DeviceID >= l.NextDeviceID {
-			continue // new device
-		}
-		if !l.Has(e.DeviceID) {
+		if e.DeviceID < l.NextDeviceID && !l.Has(e.DeviceID) {
 			return malformed("device id %d was used before", e.DeviceID)
+		}
+	}
+	return nil
+}
+
+// CheckUpdate checks that next is a newer list than l as a contact's client sees
+// it (§3.3): the names do not change, a device keeps its record and does not go
+// back to a lower suite (§15), and no device comes back that this client has
+// seen removed under the same account key. Unlike the server, a contact does
+// not refuse other numbers: after the server was set back, an honest restore
+// can look odd.
+func (l *List) CheckUpdate(next *List, removed []uint16) error {
+	if err := l.checkNames(next); err != nil {
+		return err
+	}
+	if next.Version <= l.Version {
+		return ErrListOlder
+	}
+	for _, e := range next.Entries {
+		if slices.Contains(removed, e.DeviceID) {
+			return malformed("device %d was removed before", e.DeviceID)
 		}
 		for _, old := range l.Entries {
 			if old.DeviceID == e.DeviceID && old.Suite == e.Suite && old.RecordHash != e.RecordHash {
@@ -254,6 +253,14 @@ func (l *List) checkSuccession(next *List) error {
 		if next.suite(e.DeviceID) < l.suite(e.DeviceID) {
 			return malformed("device %d went back to a lower suite", e.DeviceID)
 		}
+	}
+	return nil
+}
+
+// checkNames holds between any two lists of one account, across a reset too.
+func (l *List) checkNames(next *List) error {
+	if next.UserID != l.UserID || next.Username != l.Username || next.Host != l.Host {
+		return malformed("device list belongs to another account")
 	}
 	return nil
 }

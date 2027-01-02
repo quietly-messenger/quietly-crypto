@@ -34,8 +34,9 @@ var (
 	ErrListOlder = errors.New("account: device list is older than the known one")
 	// ErrListFork means that two different lists carry the same version.
 	ErrListFork = errors.New("account: two different device lists with one version")
-	// ErrListJump means that a list is more than MaxListJump versions ahead.
-	ErrListJump = errors.New("account: device list version jumped too far")
+	// ErrNumbers means that the version or the device ids of a list are used up.
+	// Somebody with the account key has driven them up: a reset is needed.
+	ErrNumbers = errors.New("account: list numbers are used up, the account needs a reset")
 	// ErrManifestOlder means that a manifest has a lower id than one seen
 	// before for the same device.
 	ErrManifestOlder = errors.New("account: prekey manifest is older than the known one")

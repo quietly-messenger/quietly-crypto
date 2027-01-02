@@ -44,7 +44,7 @@ const (
 	CodeKeyChain      = -12 // the account key does not belong to the user id or the pinned key
 	CodeListOlder     = -13 // device list older than the pinned one
 	CodeListFork      = -14 // two different device lists with one version
-	CodeListJump      = -15 // device list version jumped too far
+	CodeNumbers       = -19 // list version or device ids are used up: a reset is needed
 	CodeManifestOlder = -16 // prekey manifest older than one seen before
 	CodeManifestTime  = -17 // prekey manifest too old or from the future
 	CodeSuite         = -18 // unknown suite, a newer version is needed
@@ -96,7 +96,7 @@ var codes = []struct {
 	{account.ErrKeyChain, CodeKeyChain},
 	{account.ErrListOlder, CodeListOlder},
 	{account.ErrListFork, CodeListFork},
-	{account.ErrListJump, CodeListJump},
+	{account.ErrNumbers, CodeNumbers},
 	{account.ErrManifestOlder, CodeManifestOlder},
 	{account.ErrManifestTime, CodeManifestTime},
 	{session.ErrNotForUs, CodeNotForUs},

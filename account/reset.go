@@ -141,6 +141,7 @@ func VerifyKeyChain(id UserID, pinned, current []byte, resets []SignedReset) err
 	at, reached := start, false
 	for i, r := range parsed {
 		if !reached && !bytes.Equal(r.OldKey, start) {
+			seen[string(r.OldKey)] = true
 			continue
 		}
 		reached = true

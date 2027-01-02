@@ -68,7 +68,7 @@ class User:
         self.otpks = [unpack(x) for x in unpack(otpks)]
 
     def peer(self, other):
-        r = call("identity_verify", other.id, HOST, other.name, b"", b"", other.aik, b"", other.list, other.sig, pack([other.record]))
+        r = call("identity_verify", other.id, HOST, other.name, b"", b"", b"", other.aik, b"", other.list, other.sig, pack([other.record]))
         return unpack(unpack(r[3])[0])[4]
 
     def seal(self, text):
