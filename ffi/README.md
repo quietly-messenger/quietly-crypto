@@ -1,5 +1,7 @@
 # FFI layer
 
+**Protocol v2 has its own interface: see [V2.md](./V2.md).** The sections about sessions below are about v1. Building and the Android artifacts are the same for both.
+
 `ffi/` is the C ABI of `quietly-crypto`, compiled to a shared library
 (`dist/libquietly_crypto.so` / `.dll` / `.dylib`) plus a generated C header.
 The Flutter client binds it with `dart:ffi`; the full function reference lives

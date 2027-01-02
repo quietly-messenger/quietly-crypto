@@ -211,6 +211,20 @@ func (s *Session) seal(ent entropy, self *Self, content []byte, minBucket int, n
 	return blob, nil
 }
 
+// Bucket returns the size of the blob that Seal would make for content of n
+// bytes, or 0 if it does not fit. A client that sends one message to several
+// devices takes the largest of these sizes for all of them (§8).
+func (s *Session) Bucket(n int) int {
+	t := s.sendType
+	if s.peerRatchet != nil {
+		t = TypeNormal
+		if s.role == responder && s.sendType == 0 {
+			t = TypeAccept
+		}
+	}
+	return BucketFor(t, n)
+}
+
 // sendStep starts a new sending chain against the peer's ratchet key (§5.4,
 // §6.1). The responder's first chain also encapsulates to the initiator's
 // long-term key, which is what proves the initiator.

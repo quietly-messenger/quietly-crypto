@@ -49,9 +49,10 @@ Protocol v2 (`quietly-server/api/v2/PROTOCOL.md`) is being added next to v1, and
 | `account` | account key, recovery code, device records, signed device list, resets, prekey manifests and bundles, safety number, request signatures; used by client and server |
 | `session` | the conversation between two devices: hybrid handshake, ratchet with ML-KEM in every step, sealed sender, padding, choice between sessions; client only |
 | `attachment` | photos and files: streaming encryption and decryption, padding, `ObjectSize`, `ValidObjectSize` for the server |
+| `capi` | the C interface of v2 in plain Go; `ffi` only adds pointers. Reference: [`ffi/V2.md`](./ffi/V2.md) |
 | `pow` | `NewChallenge`, `SolveRegistration`, `Intro`: proof of work for registration and first contact |
 
-Known answers are in `*/testdata`. `scripts/check_vectors.py` recomputes them in Python without using this library.
+Known answers are in `*/testdata`. `scripts/check_vectors.py` recomputes them in Python without using this library. `scripts/check_ffi.py` runs two accounts through the built shared library.
 
 ## Layout
 
@@ -59,6 +60,9 @@ Known answers are in `*/testdata`. `scripts/check_vectors.py` recomputes them in
 quietly/          shared protocol constants: version + domain strings
 cryptocore/       shared primitives (package cryptocore)
 account/          shared v2 identity: account key, device list, prekeys (package account)
+session/          client-only v2 handshake, ratchet, sealed sender (package session)
+attachment/       v2 attachment encryption and sizes (package attachment)
+capi/             client-only v2 C interface without cgo (package capi)
 identity/         shared identity keys, bundles, signatures (package identity)
 auth/             shared request authentication (package auth)
 protocol/         client-only X3DH, Double Ratchet, sealed sender (package protocol)
