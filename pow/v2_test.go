@@ -60,6 +60,9 @@ func TestRegistrationWork(t *testing.T) {
 	}
 }
 
+// luckyNonce gives the blob "x" in TestIntroWork 23 zero bits.
+const luckyNonce = 7014900
+
 func TestIntroWork(t *testing.T) {
 	in := Intro{TimestampMS: 1798800000000, UserID: [16]byte{1}, DeviceID: 2, Sealed: []byte("blob")}
 	n, err := in.Solve(14)
@@ -75,6 +78,11 @@ func TestIntroWork(t *testing.T) {
 		if other.Verify(n, 14) {
 			t.Errorf("the work does not depend on the %s", name)
 		}
+	}
+	// Bits above the limit are refused even if the work were there.
+	lucky := Intro{Sealed: []byte("x")}
+	if lucky.Verify(luckyNonce, MaxIntroDifficulty+1) || !lucky.Verify(luckyNonce, MaxIntroDifficulty) {
+		t.Error("the limit for verifying is not MaxIntroDifficulty")
 	}
 	if in.Verify(n, MaxIntroDifficulty+1) || in.Verify(n, -1) {
 		t.Error("verified with bad parameters")

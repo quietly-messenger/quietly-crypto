@@ -57,6 +57,12 @@ type IdentityQuery struct {
 	PinnedKey  []byte // nil for an account never seen before
 	PinnedList []byte // the stored list under PinnedKey, nil if there is none
 
+	// A device that was linked later knows its contacts only by what the grant
+	// says (§12.2): the fingerprint of the account key and the version of the
+	// list. Both are used only if PinnedKey is nil.
+	PinnedFingerprint *Fingerprint
+	PinnedVersion     uint32
+
 	Key     []byte
 	Resets  []SignedReset
 	List    []byte
@@ -82,6 +88,29 @@ type Identity struct {
 	Removed []uint16
 }
 
+// pinnedKey returns the key that the client trusts, nil if there is none. A
+// pinned fingerprint is looked up among the keys that the server shows; if none
+// of them fits, the account is not the one that was pinned.
+func (q *IdentityQuery) pinnedKey() ([]byte, error) {
+	if q.PinnedKey != nil || q.PinnedFingerprint == nil {
+		return q.PinnedKey, nil
+	}
+	keys := [][]byte{q.Key}
+	for i := range q.Resets {
+		r, err := ParseReset(q.Resets[i].Statement)
+		if err != nil {
+			return nil, err
+		}
+		keys = append(keys, r.OldKey)
+	}
+	for _, k := range keys {
+		if fp, err := AccountFingerprint(q.UserID, k); err == nil && fp == *q.PinnedFingerprint {
+			return k, nil
+		}
+	}
+	return nil, ErrKeyChain
+}
+
 // VerifyIdentity checks the server's whole answer for one account: the chain of
 // account keys, the signature of the list, its place after the pinned one, and
 // every device record.
@@ -98,7 +127,11 @@ func VerifyIdentity(q *IdentityQuery) (*Identity, error) {
 			return nil, ErrPinned
 		}
 	}
-	if err := VerifyKeyChain(q.UserID, q.PinnedKey, q.Key, q.Resets); err != nil {
+	pinned, err := q.pinnedKey()
+	if err != nil {
+		return nil, err
+	}
+	if err := VerifyKeyChain(q.UserID, pinned, q.Key, q.Resets); err != nil {
 		return nil, err
 	}
 	list, err := VerifyList(q.Key, q.List, q.ListSig)
@@ -112,12 +145,25 @@ func VerifyIdentity(q *IdentityQuery) (*Identity, error) {
 	if id.Fingerprint, err = AccountFingerprint(q.UserID, q.Key); err != nil {
 		return nil, err
 	}
-	id.KeyChanged = q.PinnedKey != nil && !bytes.Equal(q.PinnedKey, q.Key)
-	id.ListChanged = true
+	id.KeyChanged = pinned != nil && !bytes.Equal(pinned, q.Key)
+	id.ListChanged = q.PinnedVersion == 0 || q.PinnedKey != nil || list.Version != q.PinnedVersion
+	if q.PinnedKey == nil && list.Version < q.PinnedVersion {
+		return nil, ErrListOlder
+	}
 	if old != nil {
 		switch {
 		case id.KeyChanged:
-			// A reset replaces everything, and the version is pinned per key.
+			// The rules for two lists of one account hold across a reset too
+			// (§3.3), and nothing but new devices comes out of it. So a stolen
+			// old key cannot give a contact another name or bring a device back.
+			if err := old.CheckUpdate(list); err != nil {
+				return nil, err
+			}
+			for _, e := range list.Entries {
+				if e.DeviceID < old.NextDeviceID {
+					return nil, malformed("device %d survived an identity reset", e.DeviceID)
+				}
+			}
 			id.Removed = old.Removed(&List{})
 		case bytes.Equal(q.PinnedList, q.List):
 			id.ListChanged = false
