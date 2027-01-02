@@ -5,7 +5,7 @@
 // a mailbox on the server, each written once:
 //
 //	N: NewOffer              -> offer to the mailbox, Code as a QR code on the screen
-//	P: ParseCode, ReadOffer  -> shows the device name
+//	P: ParseCode, ReadOffer  -> shows the device name from the code
 //	P: Offer.Hello           -> hello to the mailbox
 //	N: New.Hello             -> reveal to the mailbox; shows username and digits
 //	P: Primary.Reveal        -> shows digits
@@ -48,7 +48,7 @@ const (
 
 	secretSize = 32
 	codeFixed  = 1 + IDSize + secretSize + 32
-	offerFixed = 2 + cryptocore.Hybrid768PublicSize + account.PublicKeySize + cryptocore.Hybrid768PublicSize + 32 + 1
+	offerSize  = 2 + cryptocore.Hybrid768PublicSize + account.PublicKeySize + cryptocore.Hybrid768PublicSize + 32
 	helloFixed = cryptocore.X25519PublicKeySize + cryptocore.KEM768CiphertextSize + cryptocore.AEADNonceSize
 	// grantStep is what the size of a grant is a multiple of, so that the
 	// server does not learn the number of contacts from it.
@@ -69,40 +69,56 @@ func malformed(format string, args ...any) error {
 	return fmt.Errorf("link: "+format, args...)
 }
 
-// Code is what the QR code on the new device says. Secret never goes to the
-// server.
+// Code is what the QR code on the new device says. Secret and Name never go to
+// the server.
 type Code struct {
 	ID        [IDSize]byte
 	Secret    [secretSize]byte
 	OfferHash [32]byte
 	Host      string
+	Name      string // of the device, chosen by the other side: show it quoted
 }
 
 // Bytes returns the content of the QR code:
-// 0x02 || link_id || link_secret || offer_hash || length of host || host.
+// 0x02 || link_id || link_secret || offer_hash || length of host || host ||
+// length of name || name.
 func (c *Code) Bytes() []byte {
-	b := make([]byte, 0, codeFixed+1+len(c.Host))
+	b := make([]byte, 0, codeFixed+2+len(c.Host)+len(c.Name))
 	b = append(b, quietly.VersionByteV2)
 	b = append(b, c.ID[:]...)
 	b = append(b, c.Secret[:]...)
 	b = append(b, c.OfferHash[:]...)
-	b = append(b, byte(len(c.Host)))
-	return append(b, c.Host...)
+	b = append(append(b, byte(len(c.Host))), c.Host...)
+	return append(append(b, byte(len(c.Name))), c.Name...)
 }
 
 // ParseCode reads a scanned code. host is the server of this account.
 func ParseCode(b []byte, host string) (*Code, error) {
-	if len(b) <= codeFixed || b[0] != quietly.VersionByteV2 || len(b) != codeFixed+1+int(b[codeFixed]) {
-		return nil, malformed("not a link code")
+	bad := malformed("not a link code")
+	if len(b) < codeFixed || b[0] != quietly.VersionByteV2 {
+		return nil, bad
 	}
-	c := &Code{ID: [IDSize]byte(b[1:17]), Secret: [secretSize]byte(b[17:49]), OfferHash: [32]byte(b[49:81]), Host: string(b[codeFixed+1:])}
-	if !account.ValidHost(c.Host) {
-		return nil, malformed("not a link code")
+	c := &Code{ID: [IDSize]byte(b[1:17]), Secret: [secretSize]byte(b[17:49]), OfferHash: [32]byte(b[49:81])}
+	if !cutStrings(b[codeFixed:], &c.Host, &c.Name) || !account.ValidHost(c.Host) || !ValidName(c.Name) {
+		return nil, bad
 	}
 	if c.Host != host {
 		return nil, ErrOtherServer
 	}
 	return c, nil
+}
+
+// cutStrings reads strings that each follow a byte with their length, and
+// reports whether b holds exactly them.
+func cutStrings(b []byte, out ...*string) bool {
+	for _, s := range out {
+		if len(b) < 1 || len(b) < 1+int(b[0]) {
+			return false
+		}
+		end := 1 + int(b[0])
+		*s, b = string(b[1:end]), b[end:]
+	}
+	return len(b) == 0
 }
 
 // Account is what the hello says.
@@ -126,8 +142,9 @@ func ValidName(s string) bool {
 		if unicode.In(r, unicode.Cc, unicode.Zl, unicode.Zp, unicode.Bidi_Control) {
 			return false
 		}
-		// The braille blank and the Hangul fillers are drawn as nothing.
-		if unicode.In(r, unicode.L, unicode.N, unicode.P, unicode.S) && r != 0x2800 && !unicode.Is(unicode.Other_Default_Ignorable_Code_Point, r) {
+		// The Hangul fillers are letters that are drawn as nothing.
+		filler := r == 0x115F || r == 0x1160 || r == 0x3164 || r == 0xFFA0
+		if unicode.In(r, unicode.L, unicode.N, unicode.P, unicode.S) && !filler {
 			visible = true
 		}
 	}

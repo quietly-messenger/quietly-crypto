@@ -108,10 +108,15 @@ func start(t testing.TB, ent entropy, name string) *exchange {
 	}
 	x.before = x.n.Export()
 	x.n = must(ImportNew(x.before))
-	o := must(ReadOffer(must(ParseCode(x.code.Bytes(), host)), x.offer))
-	if o.Name != name {
-		t.Errorf("name %q", o.Name)
+	code := must(ParseCode(x.code.Bytes(), host))
+	if *code != *x.code || code.Name != name {
+		t.Errorf("code %+v", code)
 	}
+	// The server sees the offer, the hello and the grant, but not the name.
+	if len(x.offer) != offerSize || bytes.Contains(x.offer, []byte(name)) {
+		t.Error("the offer contains the name")
+	}
+	o := must(ReadOffer(code, x.offer))
 	if x.p, x.hello, err = o.hello(ent, &x.a.acc); err != nil {
 		t.Fatal(err)
 	}
@@ -221,6 +226,30 @@ func TestRefused(t *testing.T) {
 			t.Errorf("code %d is accepted", i)
 		}
 	}
+	// The name comes from the other side.
+	for _, name := range []string{"", "a\nb", "\xff", "  ", "a\u202eb", strings.Repeat("a", 65)} {
+		c := *x.code
+		c.Name = name
+		if _, err := ParseCode(c.Bytes(), host); err == nil {
+			t.Errorf("code with the name %q is accepted", name)
+		}
+	}
+	bad := *x.code
+	bad.Host = "Q.example.org"
+	if _, err := ParseCode(bad.Bytes(), host); err == nil || err == ErrOtherServer {
+		t.Errorf("code with an invalid host: %v", err)
+	}
+	for n := range len(code) {
+		if _, err := ParseCode(code[:n], host); err == nil {
+			t.Errorf("code of %d bytes is accepted", n)
+		}
+	}
+	// Names as long as the format allows, and a code for another server.
+	long := *x.code
+	long.Host, long.Name = strings.Repeat("a", 59)+".example.org", strings.Repeat("й", 32)
+	if c, err := ParseCode(long.Bytes(), long.Host); err != nil || *c != long {
+		t.Errorf("long names: %v", err)
+	}
 	if _, err := ParseCode(code, "other.example.org"); err != ErrOtherServer {
 		t.Errorf("other server: %v", err)
 	}
@@ -237,9 +266,6 @@ func TestRefused(t *testing.T) {
 	for name, change := range map[string]func([]byte) []byte{
 		"short":       func(b []byte) []byte { return b[:len(b)-1] },
 		"long":        func(b []byte) []byte { return append(b, 'x') },
-		"no name":     func(b []byte) []byte { b[offerFixed-1] = 0; return b[:offerFixed] },
-		"line break":  func(b []byte) []byte { b[offerFixed] = '\n'; return b },
-		"not UTF-8":   func(b []byte) []byte { b[offerFixed] = 0xff; return b },
 		"low order":   func(b []byte) []byte { clear(b[2:34]); return b },
 		"bad ML-KEM":  func(b []byte) []byte { b[34], b[35] = 0xff, 0xff; return b },
 		"other suite": func(b []byte) []byte { b[0] = 9; return b },
@@ -369,12 +395,12 @@ func TestWipe(t *testing.T) {
 }
 
 func TestNames(t *testing.T) {
-	for _, s := range []string{"a", strings.Repeat("й", 32), "Denys's Pixel 9", "👨‍👩‍👧"} {
+	for _, s := range []string{"a", strings.Repeat("й", 32), "Denys's Pixel 9", "👨‍👩‍👧", "\u2800", "!", "2027", "٣", "\u3164a"} {
 		if !ValidName(s) {
 			t.Errorf("%q is refused", s)
 		}
 	}
-	for _, s := range []string{"", strings.Repeat("a", 65), "a\nb", "a\x00", "a\u202eb", "a\u2028b", "\xff", "a\u0085", "\u200b", "\u3164", "\u2060\u2060", "  ", "\u2800", "a\u061c"} {
+	for _, s := range []string{"", strings.Repeat("a", 65), "a\nb", "a\x00", "a\u202eb", "a\u2028b", "\xff", "a\u0085", "\u200b", "\u3164", "\u2060\u2060", "  ", "\u115f", "\u1160\uffa0", "a\u061c", "a\u200e", "a\u200f", "a\u2066", "a\u2069", "a\u2029"} {
 		if ValidName(s) {
 			t.Errorf("%q is accepted", s)
 		}

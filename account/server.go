@@ -56,14 +56,15 @@ func VerifyRegistration(r *Registration) (*List, *Device, *Manifest, error) {
 
 // VerifyNextList checks a list that replaces current, signed by the same
 // account key, together with the records of the devices it adds: one record for
-// each new device, and no others. It serves PUT /v2/device-list and, with
-// VerifyRestore, POST /v2/account/restore.
+// each new device, and no others. Its version may be up to MaxListJump higher.
+// It serves PUT /v2/device-list, where the request must come from the primary
+// device of current; VerifyRestore is for POST /v2/account/restore.
 func VerifyNextList(aikPub []byte, current *List, list, sig []byte, newRecords [][]byte) (*List, []*Device, error) {
 	next, err := VerifyList(aikPub, list, sig)
 	if err != nil {
 		return nil, nil, err
 	}
-	if err := current.CheckNext(next); err != nil {
+	if err := current.CheckUpdate(next); err != nil {
 		return nil, nil, err
 	}
 	added, err := addedDevices(aikPub, current, next, newRecords)
@@ -107,6 +108,13 @@ func addedDevices(aikPub []byte, current, next *List, records [][]byte) ([]*Devi
 
 // VerifyRestore is VerifyNextList for a restore with the recovery code (§3.5):
 // in addition, device becomes the primary and the old primary is gone.
+//
+// The list may add more devices than the one that asks. After a server was set
+// back to a backup, the primary sends its current list again in this way, and
+// that list can name devices that were linked since then (§14.2). So look for
+// the one that asks by its id: the new devices come in the order of their
+// records, and a linked computer that restores is among them only if the server
+// has lost it.
 func VerifyRestore(aikPub []byte, current *List, list, sig []byte, newRecords [][]byte, device uint16) (*List, []*Device, error) {
 	next, added, err := VerifyNextList(aikPub, current, list, sig, newRecords)
 	if err != nil {
@@ -114,11 +122,6 @@ func VerifyRestore(aikPub []byte, current *List, list, sig []byte, newRecords []
 	}
 	if next.Primary() != device || next.Has(current.Primary()) {
 		return nil, nil, malformed("a restore must replace the primary device with the one that asks")
-	}
-	for _, d := range added {
-		if d.DeviceID != device {
-			return nil, nil, malformed("a restore adds no device but the one that asks")
-		}
 	}
 	return next, added, nil
 }

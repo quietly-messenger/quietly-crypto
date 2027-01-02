@@ -11,6 +11,7 @@ import (
 	"sync"
 	"testing"
 
+	"github.com/quietly-messenger/quietly-crypto/account"
 	"github.com/quietly-messenger/quietly-crypto/link"
 	"github.com/quietly-messenger/quietly-crypto/session"
 )
@@ -290,14 +291,14 @@ func testAccount(t *testing.T) {
 	keys2 := do(t, "device_new")[0]
 	rec2 := do(t, "record_new", keys2, a.id, u16(2), u64(now))[0]
 	first := *a
-	l := do(t, "list_next", a.code, a.aik, a.list, a.listSig, u64(now+1), Pack(rec2), nil, u16(1))
+	l := do(t, "list_next", a.code, a.aik, a.list, a.listSig, u64(now+1), Pack(rec2), nil, u16(1), u8(0))
 	q := a.query(a.aik, a.list)
 	q[7], q[8], q[9] = l[0], l[1], Pack(a.record, rec2)
 	id := do(t, "identity_verify", q...)
 	if num(id[1]) != 0 || num(id[2]) != 1 || len(fields(id[3])) != 2 || len(id[4]) != 0 || num(id[5]) != 2 {
 		t.Error("list with a second device")
 	}
-	l3 := do(t, "list_next", a.code, a.aik, l[0], l[1], u64(now+2), nil, Pack(u16(2)), u16(1))
+	l3 := do(t, "list_next", a.code, a.aik, l[0], l[1], u64(now+2), nil, Pack(u16(2)), u16(1), u8(0))
 	q = a.query(a.aik, l[0])
 	q[7], q[8] = l3[0], l3[1]
 	id = do(t, "identity_verify", q...)
@@ -316,14 +317,46 @@ func testAccount(t *testing.T) {
 		"another account's key":  {CodeSignature, [][]byte{a.code, b.aik, a.list, a.listSig}},
 		"another account's code": {CodeArgument, [][]byte{b.code, a.aik, a.list, a.listSig}},
 	} {
-		if _, code := try("list_next", append(tc.in, u64(now), nil, nil, u16(1))...); code != tc.code {
+		if _, code := try("list_next", append(tc.in, u64(now), nil, nil, u16(1), u8(0))...); code != tc.code {
 			t.Errorf("list_next, %s: %d, want %d", name, code, tc.code)
 		}
 	}
 
+	record := func(id uint16) []byte { return do(t, "record_new", keys2, a.id, u16(id), u64(now))[0] }
+
+	// The last numbers that a skip can use, and the first that it cannot.
+	edge := func(version uint32, next uint16) (list, sig []byte) {
+		key, err := account.KeyFromRecoveryCode(a.code)
+		if err != nil {
+			t.Fatal(err)
+		}
+		e, err := account.ParseList(a.list)
+		if err != nil {
+			t.Fatal(err)
+		}
+		e.Version, e.NextDeviceID = version, next
+		if list, sig, err = account.SignList(key, e); err != nil {
+			t.Fatal(err)
+		}
+		return list, sig
+	}
+	for _, tc := range []struct {
+		version uint32
+		next    uint16
+		code    int
+	}{{1<<32 - 101, 65435, 0}, {1<<32 - 100, 2, CodeArgument}, {1, 65436, CodeArgument}, {1, 65500, CodeArgument}} {
+		raw, sig := edge(tc.version, tc.next)
+		if _, code := try("list_next", a.code, a.aik, raw, sig, u64(now), Pack(record(tc.next+99)), Pack(u16(1)), u16(tc.next+99), u8(1)); code != tc.code {
+			t.Errorf("skip from version %d, next id %d: %d, want %d", tc.version, tc.next, code, tc.code)
+		}
+	}
+	farList, farSig := edge(1002, 2)
+	far := a.query(a.aik, a.list)
+	far[7], far[8] = farList, farSig
+
 	// Errors of identity_verify.
 	old := a.query(a.aik, l[0])
-	fork := do(t, "list_next", a.code, a.aik, first.list, first.listSig, u64(now+9), Pack(rec2), nil, u16(1))
+	fork := do(t, "list_next", a.code, a.aik, first.list, first.listSig, u64(now+9), Pack(rec2), nil, u16(1), u8(0))
 	forked := a.query(a.aik, l[0])
 	forked[7], forked[8] = fork[0], fork[1]
 	badSig := a.query(nil, nil)
@@ -335,7 +368,7 @@ func testAccount(t *testing.T) {
 		code int
 		in   [][]byte
 	}{
-		"older list": {CodeListOlder, old}, "forked list": {CodeListFork, forked}, "bad signature": {CodeSignature, badSig},
+		"older list": {CodeListOlder, old}, "jump": {CodeListJump, far}, "forked list": {CodeListFork, forked}, "bad signature": {CodeSignature, badSig},
 		"other key pinned": {CodeKeyChain, a.query(b.aik, nil)}, "damaged pin": {CodeState, a.query(a.aik[1:], nil)}, "pinned list alone": {CodeState, a.query(nil, a.list)}, "other host": {CodeRefused, otherHost},
 	} {
 		if _, code := try("identity_verify", tc.in...); code != tc.code {
@@ -343,10 +376,16 @@ func testAccount(t *testing.T) {
 		}
 	}
 	for name, in := range map[string][][]byte{
-		"unknown device removed": {a.code, a.aik, a.list, a.listSig, u64(now), nil, Pack(u16(7)), u16(1)},
-		"no primary":             {a.code, a.aik, a.list, a.listSig, u64(now), nil, nil, u16(9)},
-		"record of someone else": {a.code, a.aik, a.list, a.listSig, u64(now), Pack(b.record), nil, u16(1)},
-		"wrong new id":           {a.code, a.aik, a.list, a.listSig, u64(now), Pack(a.record), nil, u16(1)},
+		"unknown device removed": {a.code, a.aik, a.list, a.listSig, u64(now), nil, Pack(u16(7)), u16(1), u8(0)},
+		"no primary":             {a.code, a.aik, a.list, a.listSig, u64(now), nil, nil, u16(9), u8(0)},
+		"record of someone else": {a.code, a.aik, a.list, a.listSig, u64(now), Pack(b.record), nil, u16(1), u8(0)},
+		"wrong new id":           {a.code, a.aik, a.list, a.listSig, u64(now), Pack(a.record), nil, u16(1), u8(0)},
+		"restore without skip":   {a.code, a.aik, a.list, a.listSig, u64(now), Pack(rec2), Pack(u16(1)), u16(2), u8(0)},
+		"skip without a restore": {a.code, a.aik, a.list, a.listSig, u64(now), nil, nil, u16(1), u8(1)},
+		"old primary stays":      {a.code, a.aik, l[0], l[1], u64(now), nil, nil, u16(2), u8(1)},
+		"next id, not plus 99":   {a.code, a.aik, a.list, a.listSig, u64(now), Pack(rec2), Pack(u16(1)), u16(2), u8(1)},
+		"two new devices":        {a.code, a.aik, a.list, a.listSig, u64(now), Pack(record(100), record(101)), Pack(u16(1)), u16(101), u8(1)},
+		"skip of 2":              {a.code, a.aik, a.list, a.listSig, u64(now), Pack(record(101)), Pack(u16(1)), u16(101), u8(2)},
 	} {
 		if _, code := try("list_next", in...); code != CodeArgument {
 			t.Errorf("list_next, %s: code %d", name, code)
@@ -370,7 +409,7 @@ func testAccount(t *testing.T) {
 	n := newUser(t, "ignored")
 	n.id = a.id
 	n.record = do(t, "record_new", n.keys, a.id, u16(2), u64(now))[0]
-	l = do(t, "list_next", n.code, a.aik, a.list, a.listSig, u64(now), Pack(n.record), Pack(u16(1)), u16(2))
+	l = do(t, "list_next", n.code, a.aik, a.list, a.listSig, u64(now), Pack(n.record), Pack(u16(1)), u16(2), u8(0))
 	n.list, n.listSig = l[0], l[1]
 	r := do(t, "reset_sign", a.code, a.id, n.aik, n.list)
 	q = n.query(nil, nil)
@@ -553,7 +592,7 @@ func testLink(t *testing.T) {
 		t.Errorf("digits %s and %s", p2[1], n2[1])
 	}
 	rec := do(t, "link_record", p2[0], u16(2), u64(now))[0]
-	l := do(t, "list_next", a.code, a.aik, a.list, a.listSig, u64(now+1), Pack(rec), nil, u16(1))
+	l := do(t, "list_next", a.code, a.aik, a.list, a.listSig, u64(now+1), Pack(rec), nil, u16(1), u8(0))
 	want(t, string(do(t, "link_grant_open", n2[0], do(t, "link_grant_new", p2[0], []byte("{}"))[0])[0]), "{}")
 	f := do(t, "link_finish", keys, n2[0], a.aik, nil, l[0], l[1], Pack(a.record, rec))
 	if num(f[2]) != 2 || !bytes.Equal(f[1], rec) || !bytes.Equal(f[0], do(t, "self_new", keys, a.aik, rec)[0]) {
@@ -666,7 +705,7 @@ func TestDamagedIdentity(t *testing.T) {
 // TestPinsFromGrant: fingerprint and version instead of key and list.
 func TestPinsFromGrant(t *testing.T) {
 	a, b := newUser(t, "alice"), newUser(t, "bob")
-	l := do(t, "list_next", a.code, a.aik, a.list, a.listSig, u64(now+1), nil, nil, u16(1))
+	l := do(t, "list_next", a.code, a.aik, a.list, a.listSig, u64(now+1), nil, nil, u16(1), u8(0))
 	fp := do(t, "fingerprint", a.id, a.aik)[0]
 	for name, tc := range map[string]struct {
 		fp, version []byte
@@ -782,7 +821,7 @@ func TestStrictInput(t *testing.T) {
 		"peer as self":               {"session_initiate", [][]byte{wrongMagic(a.self), peer, b.manifest, b.manifestSig, k[0], k[1], u32(0), u64(now), u32(1)}},
 		"self as peer":               {"session_initiate", [][]byte{a.self, wrongMagic(peer), b.manifest, b.manifestSig, k[0], k[1], u32(0), u64(now), u32(1)}},
 		"first record with id 2":     {"list_first", [][]byte{a.code, rec2, []byte("alice"), []byte("q.example.org"), u64(now)}},
-		"record with a skipped id":   {"list_next", [][]byte{a.code, a.aik, a.list, a.listSig, u64(now), Pack(rec3), nil, u16(1)}},
+		"record with a skipped id":   {"list_next", [][]byte{a.code, a.aik, a.list, a.listSig, u64(now), Pack(rec3), nil, u16(1), u8(0)}},
 		"33 prekeys":                 {"prekeys_new", [][]byte{a.self, u32(1), u64(now), u32(1), u32(1), u8(33)}},
 		"prekey ids that overflow":   {"prekeys_new", [][]byte{a.self, u32(1), u64(now), u32(1), u32(1<<32 - 2), u8(5)}},
 		"attachment without handle":  {"attachment_update", [][]byte{nil, nil}},
@@ -824,7 +863,7 @@ func FuzzCall(f *testing.F) {
 	f.Add(index("session_seal"), Pack(a.self, a.session, []byte("y"), u32(0), u64(now)))
 	f.Add(index("identity_verify"), Pack(a.query(a.aik, a.list)...))
 	f.Add(index("session_choose"), Pack(Pack(a.info, b.info), u8(1), u64(0), u32(0), u64(now)))
-	f.Add(index("list_next"), Pack(a.code, a.aik, a.list, a.listSig, u64(now), nil, nil, u16(1)))
+	f.Add(index("list_next"), Pack(a.code, a.aik, a.list, a.listSig, u64(now), nil, nil, u16(1), u8(0)))
 	f.Fuzz(func(t *testing.T, op byte, in []byte) {
 		name := names[int(op)%len(names)]
 		if _, _, code := Call(name, bytes.Clone(in), 1<<24); code == CodeInternal {

@@ -12,8 +12,6 @@ import (
 
 // Offer is an offer that fits the scanned code.
 type Offer struct {
-	Name string // chosen by the other side: show it quoted
-
 	code       Code
 	lk         *cryptocore.Hybrid768Public
 	dsk        []byte
@@ -30,13 +28,10 @@ func ReadOffer(code *Code, offer []byte) (*Offer, error) {
 	if len(offer) >= 2 && binary.BigEndian.Uint16(offer) != quietly.SuiteV2 {
 		return nil, account.ErrSuite
 	}
-	if len(offer) < offerFixed || len(offer) != offerFixed+int(offer[offerFixed-1]) {
+	if len(offer) != offerSize {
 		return nil, malformed("malformed offer")
 	}
-	o := &Offer{code: *code, Name: string(offer[offerFixed:])}
-	if !ValidName(o.Name) {
-		return nil, malformed("invalid device name")
-	}
+	o := &Offer{code: *code}
 	rest := offer[2:]
 	next := func(n int) []byte { f := rest[:n]; rest = rest[n:]; return f }
 	var err error

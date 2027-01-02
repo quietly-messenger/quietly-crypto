@@ -110,8 +110,16 @@ func TestRestoreRules(t *testing.T) {
 	three.Version = 2
 	three.Entries = three.Entries[1:]
 	raw, sig = a.signList(a.aik, three)
-	if _, _, err := VerifyRestore(a.aik.PublicKey(), a.list, raw, sig, [][]byte{rec, rec3}, 2); err == nil {
-		t.Error("a restore brings in a second device")
+	if _, devs, err := VerifyRestore(a.aik.PublicKey(), a.list, raw, sig, [][]byte{rec, rec3}, 2); err != nil || len(devs) != 2 {
+		t.Errorf("a list with a device that was linked after the restore: %v", err)
+	}
+	// But only the primary of the new list can ask, and every new device needs
+	// its record.
+	if _, _, err := VerifyRestore(a.aik.PublicKey(), a.list, raw, sig, [][]byte{rec, rec3}, 3); err == nil {
+		t.Error("a linked device restores")
+	}
+	if _, _, err := VerifyRestore(a.aik.PublicKey(), a.list, raw, sig, [][]byte{rec}, 2); err == nil {
+		t.Error("a new device without its record")
 	}
 }
 

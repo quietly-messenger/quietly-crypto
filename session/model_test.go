@@ -19,8 +19,8 @@ import (
 // schedule_test.go leaves out: held content, limits for answers, sending again,
 // restored stores, and attacks that do not stop.
 //
-// Where the text lost messages, the model follows the corrections that were
-// proposed for it:
+// Where an earlier text lost messages, the model followed corrections that §5.5
+// to §5.7 now contain:
 //
 //   - at most heldMax messages, receipts included, go into an own session before
 //     it is confirmed, and heldMax counts for each session;
@@ -726,7 +726,7 @@ func (c *simClient) receive(v *envl) {
 		w.logf("%s acts on rs of s%d", name(c.me), s.sid)
 	}
 	if v.c.kind != 'a' || v.c.rs {
-		if !conf && (c.ever || v.c.kind == 's' || v.c.rs) {
+		if !conf && (c.ever || v.c.kind == 's' || v.c.kind == 'R' || v.c.rs) {
 			if v.c.kind == 's' || v.c.kind == 't' || v.c.kind == 'R' {
 				c.held = append(c.held, heldC{sid: s.sid, c: v.c, at: w.now})
 				c.trimHeld(s.sid)
@@ -1324,6 +1324,20 @@ func TestAttacks(t *testing.T) {
 			}
 		}
 		check(t, w, 1, t0, 26)
+	})
+	t.Run("a forged receipt for a message that a forger caught", func(t *testing.T) {
+		w := newWorld(3)
+		t0 := w.now
+		s := w.forge(1, 10, nil, text)
+		w.tick(6)
+		id := w.c[1].user('t')
+		w.tick(6)
+		if w.stats["into-forged"] == 0 {
+			t.Fatal("the forger caught nothing")
+		}
+		w.forgeIn(1, s, content{kind: 'R', id: id})
+		w.tick(6 * 24 * 3)
+		check(t, w, 1, t0, 48)
 	})
 	t.Run("forged messages use up the answers of a day", func(t *testing.T) {
 		w := newWorld(23)

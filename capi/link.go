@@ -123,11 +123,10 @@ func linkOfferOpen(a *Args) ([][]byte, error) {
 	if err != nil {
 		return nil, err
 	}
-	o, err := link.ReadOffer(code, offer)
-	if err != nil {
+	if _, err := link.ReadOffer(code, offer); err != nil {
 		return nil, err
 	}
-	return [][]byte{[]byte(o.Name)}, nil
+	return [][]byte{[]byte(code.Name)}, nil
 }
 
 func linkHelloNew(a *Args) ([][]byte, error) {
