@@ -355,6 +355,12 @@ func TestHelloFromAnotherServer(t *testing.T) {
 func TestWipe(t *testing.T) {
 	x := start(t, systemEntropy{}, "laptop")
 	x.digits(t)
+	offered := must(ImportNew(x.before))
+	lk := offered.lk
+	offered.Wipe()
+	if !bytes.Equal(lk.Bytes(), make([]byte, 96)) {
+		t.Error("the link key is still there")
+	}
 	x.n.Wipe()
 	x.p.Wipe()
 	if x.n.k2 != [32]byte{} || x.p.k2 != [32]byte{} || x.n.secret != [32]byte{} {

@@ -288,8 +288,21 @@ func TestClose(t *testing.T) {
 	if _, err := e.Update(nil); err == nil {
 		t.Error("encryptor used after Close")
 	}
-	d, _ := NewDecryptor(data(32), data(32), 1)
+	obj, key, digest := encrypt(t, data(1000))
+	d, _ := NewDecryptor(key, digest, 1000)
+	out, err := d.Update(obj)
+	if err != nil {
+		t.Fatal(err)
+	}
+	plain := d.plain[:1000]
 	d.Close()
+	d.Close()
+	if !bytes.Equal(plain, make([]byte, 1000)) {
+		t.Error("the decrypted chunk was not wiped")
+	}
+	if !bytes.Equal(out, data(1000)) {
+		t.Error("what was returned belongs to the caller")
+	}
 	if _, err := d.Update(nil); err == nil {
 		t.Error("decryptor used after Close")
 	}

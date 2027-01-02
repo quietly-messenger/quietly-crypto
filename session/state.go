@@ -81,12 +81,33 @@ func (i Info) CanSend(nowMS uint64) bool {
 	return !i.ReceiveOnly && (i.Proven || !elapsed(i.FetchedAtMS, nowMS, UnansweredMS))
 }
 
-// aside reports whether the session is set aside, be it because somebody said
-// so or because the peer has not confirmed it for too long while we were
-// sending. Without the second rule, a forged first message from somebody who
-// has not written yet would swallow every answer for good (§5.5).
-func (i *Info) aside(nowMS uint64) bool {
-	return i.SetAside || !i.Confirmed && i.WaitingSinceMS != 0 && elapsed(i.WaitingSinceMS, nowMS, UnansweredMS)
+// History is what the client keeps about one peer device beyond its sessions. It
+// has to survive their deletion.
+type History struct {
+	// EverConfirmed: a confirmed session with this device exists or existed.
+	EverConfirmed bool
+	// WaitingSinceMS is when we first sent something in any unconfirmed session
+	// that the peer started, 0 if we never did. Any confirmation clears it.
+	WaitingSinceMS uint64
+}
+
+// distrustful reports whether sessions of the peer that it has not confirmed
+// are out of the question for sending: because it has confirmed one before, or
+// because we have been answering for a day without any confirmation. The time
+// counts for the device and not for each session. Otherwise somebody who can
+// forge first messages only has to send a new one each day to swallow every
+// answer (§5.5).
+func (h History) distrustful(infos []Info, nowMS uint64) bool {
+	since := h.WaitingSinceMS
+	for i := range infos {
+		if infos[i].Confirmed {
+			return true
+		}
+		if w := infos[i].WaitingSinceMS; w != 0 && (since == 0 || w < since) {
+			since = w
+		}
+	}
+	return h.EverConfirmed || since != 0 && elapsed(since, nowMS, UnansweredMS)
 }
 
 // better reports whether the proven session a goes before b for sending.
@@ -94,12 +115,12 @@ func (i *Info) aside(nowMS uint64) bool {
 // A confirmed session goes before one that is not, whatever the generation.
 // Otherwise someone who can forge first messages could take over a
 // conversation with a session of the same or a higher generation (§5.5).
-func better(a, b *Info, nowMS uint64) bool {
+func better(a, b *Info) bool {
 	if a.Confirmed != b.Confirmed {
 		return a.Confirmed
 	}
-	if x, y := a.aside(nowMS), b.aside(nowMS); x != y {
-		return y
+	if a.SetAside != b.SetAside {
+		return b.SetAside
 	}
 	if a.Generation != b.Generation {
 		return a.Generation > b.Generation
@@ -113,28 +134,37 @@ func better(a, b *Info, nowMS uint64) bool {
 //
 // An answer that belongs to one certain session, such as the ack that confirms
 // a new one, is sent there and not where Choose says.
-func Choose(infos []Info, nowMS uint64) int {
+func Choose(infos []Info, h History, nowMS uint64) int {
+	distrust := h.distrustful(infos, nowMS)
 	best, own := -1, -1
 	for i := range infos {
 		in := &infos[i]
 		switch {
 		case in.ReceiveOnly:
 		case in.Proven:
-			if best < 0 || better(in, &infos[best], nowMS) {
+			if best < 0 || better(in, &infos[best]) {
 				best = i
 			}
 		case !in.SetAside && (own < 0 || in.Generation > infos[own].Generation):
 			own = i
 		}
 	}
-	if best >= 0 && !infos[best].aside(nowMS) && (own < 0 || infos[own].Generation <= infos[best].Generation) {
+	// A session that works is never left because of a start of our own:
+	// whoever starts over sets the others aside first (§5.6).
+	if best >= 0 && !infos[best].SetAside && (infos[best].Confirmed || !distrust) {
 		return best
 	}
-	// Our own start goes first, or nothing is left. If nobody answered it in
-	// time, the next start replaces it (§5.2): the older session that we gave
-	// up is no way back.
-	if own >= 0 && infos[own].CanSend(nowMS) {
+	if own < 0 {
+		return -1
+	}
+	if infos[own].CanSend(nowMS) {
 		return own
+	}
+	// Nobody answered our start in time. A confirmed session that was set aside
+	// may still be good, because anyone can make us believe that it is broken.
+	// One that is not confirmed may be forged, so the next start follows.
+	if best >= 0 && infos[best].Confirmed {
+		return best
 	}
 	return -1
 }
@@ -176,41 +206,52 @@ func AnswerDue(infos []Info, at int, msgType byte, holding bool) bool {
 }
 
 // Evict returns the indexes of the sessions to delete, so that at most
-// MaxSessionsPerDevice confirmed and as many unconfirmed ones stay with one peer
-// device (§5.5). The two groups are counted apart: forged first messages cannot
-// push out a confirmed session. In a group, the session in which nothing was
-// decrypted for the longest time goes first, but never the one that Choose
-// returns and never at, the session whose message is being processed (-1 if
-// there is none).
-func Evict(infos []Info, nowMS uint64, at int) []int {
-	chosen := Choose(infos, nowMS)
-	var out []int
-	for _, confirmed := range []bool{true, false} {
-		var group []int
-		n := 0
-		for i := range infos {
-			if infos[i].Confirmed != confirmed {
-				continue
-			}
-			n++
-			if i != chosen && i != at {
-				group = append(group, i)
-			}
+// MaxSessionsPerDevice stay with one peer device of each kind: confirmed ones,
+// those that the peer started and has not confirmed, and our own starts that
+// nobody has answered (§5.5). They are counted apart, so that forged first
+// messages push out nothing but each other. Of each kind, the session in which
+// nothing was decrypted for the longest time goes first, but never the one that
+// Choose returns and never at, the session whose message is being processed (-1
+// if there is none).
+func Evict(infos []Info, h History, nowMS uint64, at int) []int {
+	chosen := Choose(infos, h, nowMS)
+	var groups [3][]int
+	var count [3]int
+	for i := range infos {
+		kind := 1
+		switch {
+		case infos[i].Confirmed:
+			kind = 0
+		case !infos[i].Proven:
+			kind = 2
 		}
-		slices.SortStableFunc(group, func(a, b int) int { return cmp.Compare(infos[a].lastUsed(), infos[b].lastUsed()) })
-		if n > MaxSessionsPerDevice {
-			out = append(out, group[:min(n-MaxSessionsPerDevice, len(group))]...)
+		count[kind]++
+		if i != chosen && i != at {
+			groups[kind] = append(groups[kind], i)
+		}
+	}
+	var out []int
+	for kind, group := range groups {
+		slices.SortStableFunc(group, func(a, b int) int {
+			return cmp.Compare(infos[a].lastUsed(nowMS), infos[b].lastUsed(nowMS))
+		})
+		if over := count[kind] - MaxSessionsPerDevice; over > 0 {
+			out = append(out, group[:min(over, len(group))]...)
 		}
 	}
 	slices.Sort(out)
 	return out
 }
 
-func (i *Info) lastUsed() uint64 {
+func (i *Info) lastUsed(nowMS uint64) uint64 {
+	t := i.LastDecryptedMS
 	if !i.Proven {
-		return i.FetchedAtMS
+		t = i.FetchedAtMS
 	}
-	return i.LastDecryptedMS
+	if t > nowMS && t-nowMS > clockToleranceMS {
+		return 0 // the clock was wrong; otherwise this session would stay for good
+	}
+	return t
 }
 
 // NextGeneration returns the generation for a new session. highest is the

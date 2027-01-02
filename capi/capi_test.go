@@ -4,15 +4,21 @@ import (
 	"bytes"
 	"fmt"
 	"os"
+	"reflect"
 	"regexp"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 
+	"github.com/quietly-messenger/quietly-crypto/link"
 	"github.com/quietly-messenger/quietly-crypto/session"
 )
 
-const now = uint64(1798800000000)
+const (
+	now  = uint64(1798800000000)
+	hour = uint64(60 * 60 * 1000)
+)
 
 // counts remembers how many fields each function was called with and returned,
 // for TestDocumentation.
@@ -167,11 +173,11 @@ func testMessages(t *testing.T) {
 	if n := num(do(t, "session_bucket", a.session, u32(100))[0]); n != 4096 {
 		t.Errorf("bucket %d", n)
 	}
-	c := do(t, "session_choose", Pack(a.info), u32(0), u64(now))
+	c := do(t, "session_choose", Pack(a.info), u8(1), u64(0), u32(0), u64(now))
 	if num(c[0]) != 0 || len(c[1]) != 0 {
 		t.Error("the only session is not chosen")
 	}
-	if c := do(t, "session_choose", nil, u32(none), u64(now)); num(c[0]) != none {
+	if c := do(t, "session_choose", nil, u8(0), u64(0), u32(none), u64(now)); num(c[0]) != none {
 		t.Error("chose a session from none")
 	}
 	if num(do(t, "answer_due", Pack(a.info), u32(0), u8(session.TypeAccept), u8(0))[0]) != 1 {
@@ -223,9 +229,28 @@ func testMessages(t *testing.T) {
 			t.Errorf("%s: code %d, want %d", name, code, tc.code)
 		}
 	}
+	// A session that waits for its confirmation since yesterday is not used.
+	waiting := do(t, "session_info", first.session)[0]
+	if c := do(t, "session_choose", Pack(waiting), u8(0), u64(0), u32(none), u64(now)); num(c[0]) != 0 {
+		t.Error("own start not chosen")
+	}
+	dave := newUser(t, "dave")
+	erin := newUser(t, "erin")
+	dave.initiate(erin)
+	erin.respond(dave, dave.seal("hi"))
+	for name, tc := range map[string]struct {
+		ever  byte
+		since uint64
+		want  uint64
+	}{"new": {0, 0, 0}, "waiting": {0, now - hour, 0}, "waited": {0, now - 25*hour, none}, "ever confirmed": {1, 0, none}} {
+		if c := do(t, "session_choose", Pack(erin.info), u8(tc.ever), u64(tc.since), u32(none), u64(now)); num(c[0]) != tc.want {
+			t.Errorf("unconfirmed session, %s: %d", name, num(c[0]))
+		}
+	}
+
 	// Marks.
 	aside := do(t, "session_mark", b.session, u8(1))
-	if c := do(t, "session_choose", Pack(aside[1]), u32(none), u64(now)); num(c[0]) != none || num(fields(aside[1])[10]) != 1 {
+	if c := do(t, "session_choose", Pack(aside[1]), u8(1), u64(0), u32(none), u64(now)); num(c[0]) != none || num(fields(aside[1])[10]) != 1 {
 		t.Error("a session that is set aside was chosen")
 	}
 	old := do(t, "session_mark", b.session, u8(2))
@@ -235,7 +260,7 @@ func testMessages(t *testing.T) {
 	if _, code := try("session_mark", b.session, u8(3)); code != CodeArgument {
 		t.Errorf("unknown mark: %d", code)
 	}
-	if _, code := try("session_choose", Pack(a.info), u32(1), u64(now)); code != CodeArgument {
+	if _, code := try("session_choose", Pack(a.info), u8(1), u64(0), u32(1), u64(now)); code != CodeArgument {
 		t.Errorf("processing out of range: %d", code)
 	}
 	// A key the server kept to itself is reported.
@@ -359,8 +384,8 @@ func testAccount(t *testing.T) {
 	}
 
 	sig := do(t, "delete_sign", a.code, a.id, u64(now))[0]
-	do(t, "delete_verify", a.aik, a.id, u64(now), sig)
-	if _, code := try("delete_verify", a.aik, a.id, u64(now+1), sig); code != CodeSignature {
+	do(t, "delete_verify", a.aik, nil, a.id, u64(now), sig)
+	if _, code := try("delete_verify", a.aik, nil, a.id, u64(now+1), sig); code != CodeSignature {
 		t.Errorf("delete statement: %d", code)
 	}
 
@@ -508,6 +533,22 @@ func testLink(t *testing.T) {
 		}
 	}
 	p2 := do(t, "link_reveal_open", p[0], n2[5])
+	for name, tc := range map[string]struct {
+		code int
+		op   string
+		in   [][]byte
+	}{
+		"device id 0":      {CodeArgument, "link_record", [][]byte{p2[0], u16(0), u64(now)}},
+		"grant too long":   {CodeTooLong, "link_grant_new", [][]byte{p2[0], make([]byte, link.MaxContent+1)}},
+		"invalid username": {CodeArgument, "link_hello_new", [][]byte{qr, offer, a.id, a.aik, []byte("A"), host}},
+		"invalid name":     {CodeArgument, "link_offer_new", [][]byte{keys, []byte("a\n"), host}},
+		"invalid host":     {CodeArgument, "link_offer_new", [][]byte{keys, []byte("a"), []byte("Q")}},
+		"damaged state":    {CodeState, "link_record", [][]byte{p2[0][1:], u16(2), u64(now)}},
+	} {
+		if _, code := try(tc.op, tc.in...); code != tc.code {
+			t.Errorf("%s: code %d, want %d", name, code, tc.code)
+		}
+	}
 	if !bytes.Equal(p2[1], n2[1]) || len(p2[1]) != 6 {
 		t.Errorf("digits %s and %s", p2[1], n2[1])
 	}
@@ -593,6 +634,135 @@ func TestMalformedInput(t *testing.T) {
 	}
 }
 
+// TestDamagedIdentity: a damaged self or peer is our own fault. If a message
+// looked as if it were for somebody else, the client would throw it away.
+func TestDamagedIdentity(t *testing.T) {
+	a, b := conversation(t)
+	blob := a.seal("x")
+	e := do(t, "envelope_open", b.self, blob)[0]
+	flip := func(v []byte, i int) []byte { v = bytes.Clone(v); v[i]++; return v }
+	peer := b.peer()
+	k := fields(fields(b.otpks)[1])
+	for i := 1; i < len(b.self); i += 7 {
+		if _, code := try("envelope_open", flip(b.self, i), blob); code != CodeState {
+			t.Fatalf("self with byte %d changed: %d", i, code)
+		}
+	}
+	for name, tc := range map[string]struct {
+		op string
+		in [][]byte
+	}{
+		"open":     {"session_open", [][]byte{flip(b.self, 100), b.session, e, u64(now)}},
+		"respond":  {"session_respond", [][]byte{b.self, flip(peer, 100), e, u32(1), b.spk, u32(0), nil, u64(now)}},
+		"initiate": {"session_initiate", [][]byte{a.self, flip(peer, 2000), b.manifest, b.manifestSig, k[0], k[1], u32(0), u64(now), u32(1)}},
+		"request":  {"request_sign", [][]byte{flip(a.self, 60), []byte("q.example.org"), []byte("GET"), []byte("/"), u64(now), nil}},
+	} {
+		if _, code := try(tc.op, tc.in...); code != CodeState {
+			t.Errorf("%s: %d", name, code)
+		}
+	}
+}
+
+// TestPinsFromGrant: fingerprint and version instead of key and list.
+func TestPinsFromGrant(t *testing.T) {
+	a, b := newUser(t, "alice"), newUser(t, "bob")
+	l := do(t, "list_next", a.code, a.aik, a.list, a.listSig, u64(now+1), nil, nil, u16(1))
+	fp := do(t, "fingerprint", a.id, a.aik)[0]
+	for name, tc := range map[string]struct {
+		fp, version []byte
+		code        int
+	}{
+		"same version":    {fp, u32(1), CodeOK},
+		"older than pin":  {fp, u32(2), CodeListOlder},
+		"no version":      {fp, nil, CodeOK},
+		"another account": {do(t, "fingerprint", b.id, b.aik)[0], u32(1), CodeKeyChain},
+		"whole list":      {fp, a.list, CodeState},
+		"only a version":  {nil, u32(1), CodeState},
+		"key and version": {a.aik, u32(1), CodeState},
+	} {
+		if _, code := try("identity_verify", a.query(tc.fp, tc.version)...); code != tc.code {
+			t.Errorf("%s: %d, want %d", name, code, tc.code)
+		}
+	}
+	q := a.query(fp, u32(1))
+	q[7], q[8] = l[0], l[1]
+	if id := do(t, "identity_verify", q...); num(id[1]) != 0 || num(id[2]) != 1 {
+		t.Error("a newer list is not reported")
+	}
+}
+
+// TestStreamsAreConcurrent is for the race detector: several threads use, end
+// and free the same streams.
+func TestStreamsAreConcurrent(t *testing.T) {
+	obj := do(t, "attachment_encrypt", u64(300_000))
+	first := do(t, "attachment_update", obj[0], make([]byte, 300_000))[0]
+	end := do(t, "attachment_finish", obj[0])
+	sealed := append(first, end[0]...)
+	for round := range 60 {
+		var h []byte
+		if round%2 == 0 {
+			h = do(t, "attachment_encrypt", u64(300_000))[0]
+		} else {
+			h = do(t, "attachment_decrypt", obj[1], end[1], u64(300_000))[0]
+		}
+		var wg sync.WaitGroup
+		for worker := range 6 {
+			wg.Go(func() {
+				for step := range 4 {
+					name, in := "attachment_update", Pack(h, sealed[:10_000*(step+1)])
+					switch {
+					case worker == 0 && step == 2:
+						name, in = "attachment_finish", Pack(h)
+					case worker == 1 && step == 3:
+						name, in = "attachment_free", Pack(h)
+					case worker == 2 && step == 3:
+						name, in = "attachment_free", Pack(u64(0))
+					}
+					if _, _, code := Call(name, in, 1<<20); code == CodeInternal {
+						t.Errorf("%s panicked", name)
+					}
+				}
+			})
+		}
+		wg.Wait()
+	}
+	do(t, "attachment_free", u64(0))
+	if len(streams.m) != 0 {
+		t.Error("streams are left")
+	}
+}
+
+// TestStreamsAreWiped: whatever ends a stream, the plaintext is gone.
+func TestStreamsAreWiped(t *testing.T) {
+	for name, end := range map[string]func(h []byte){
+		"free":     func(h []byte) { do(t, "attachment_free", h) },
+		"free all": func([]byte) { do(t, "attachment_free", u64(0)) },
+		"finish":   func(h []byte) { do(t, "attachment_finish", h) },
+		"too long": func(h []byte) { try("attachment_update", h, make([]byte, 1)) },
+	} {
+		h := do(t, "attachment_encrypt", u64(10))[0]
+		do(t, "attachment_update", h, []byte("0123456789"))
+		s := streams.m[num(h)]
+		end(h)
+		if !s.closed() {
+			t.Errorf("%s: the stream was not closed", name)
+		}
+	}
+}
+
+func (s *stream) closed() bool { return reflect.ValueOf(s.enc).Elem().FieldByName("aead").IsNil() }
+
+// TestKeysAreWiped: keys that were parsed from the input do not outlive a call.
+func TestKeysAreWiped(t *testing.T) {
+	a := newUser(t, "alice")
+	args := &Args{fields: [][]byte{bytes.Clone(a.self)}}
+	self := args.self()
+	args.wipe()
+	if !bytes.Equal(self.keys.IDK.Bytes(), make([]byte, len(self.keys.IDK.Bytes()))) {
+		t.Error("the identity key is still there")
+	}
+}
+
 // TestStrictInput: what a wrong caller gets, and that it is never anything but
 // a clean error.
 func TestStrictInput(t *testing.T) {
@@ -653,7 +823,7 @@ func FuzzCall(f *testing.F) {
 	f.Add(index("envelope_open"), Pack(b.self, blob))
 	f.Add(index("session_seal"), Pack(a.self, a.session, []byte("y"), u32(0), u64(now)))
 	f.Add(index("identity_verify"), Pack(a.query(a.aik, a.list)...))
-	f.Add(index("session_choose"), Pack(Pack(a.info, b.info), u32(0), u64(now)))
+	f.Add(index("session_choose"), Pack(Pack(a.info, b.info), u8(1), u64(0), u32(0), u64(now)))
 	f.Add(index("list_next"), Pack(a.code, a.aik, a.list, a.listSig, u64(now), nil, nil, u16(1)))
 	f.Fuzz(func(t *testing.T, op byte, in []byte) {
 		name := names[int(op)%len(names)]
