@@ -172,3 +172,26 @@ func SignDelete(aik *cryptocore.CompositePrivateKey, id UserID, timestampMS uint
 func VerifyDelete(aikPub []byte, id UserID, timestampMS uint64, sig []byte) error {
 	return verify(aikPub, quietly.DomainV2AccountDelete, deleteMessage(id, timestampMS), sig)
 }
+
+// VerifyDeletion is what a client does with a deletion statement (§3.7): pinned
+// is the account key that it has stored, never one that came with the message,
+// and resets lead from there to the key that signed. Without the chain, a
+// device that missed a reset could not check the statement; without the pin,
+// a server could make the client erase itself.
+func VerifyDeletion(id UserID, pinned []byte, resets []SignedReset, timestampMS uint64, sig []byte) error {
+	current := pinned
+	if len(resets) > 0 {
+		r, err := ParseReset(resets[len(resets)-1].Statement)
+		if err != nil {
+			return err
+		}
+		current = r.NewKey
+	}
+	if len(pinned) != PublicKeySize {
+		return ErrPinned
+	}
+	if err := VerifyKeyChain(id, pinned, current, resets); err != nil {
+		return err
+	}
+	return VerifyDelete(current, id, timestampMS, sig)
+}

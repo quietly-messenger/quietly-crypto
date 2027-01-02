@@ -286,3 +286,107 @@ func TestHostSpelling(t *testing.T) {
 		}
 	}
 }
+
+// resign makes the answer of a server after a reset to n, with another list.
+func (n *fixture) afterReset(a *fixture, change func(*List)) *IdentityQuery {
+	l := *n.list
+	l.Entries = bytesClone(l.Entries)
+	change(&l)
+	raw, sig := n.signList(n.aik, &l)
+	q := n.query()
+	q.List, q.ListSig = raw, sig
+	q.Resets = []SignedReset{*must(SignReset(a.aik, a.id, n.aik.PublicKey(), raw))}
+	q.PinnedKey, q.PinnedList = a.aik.PublicKey(), a.raw
+	return q
+}
+
+// Whoever has the old key and the server can make a reset, but not one that
+// breaks the rules for lists (§3.3).
+func TestListRulesAcrossReset(t *testing.T) {
+	a := newFixture(t)
+	n, _ := a.reset()
+	if id, err := VerifyIdentity(n.afterReset(a, func(*List) {})); err != nil || !id.KeyChanged {
+		t.Fatalf("plain reset: %v", err)
+	}
+	rec1 := must(n.dev.Record(a.id, 1, testNow))
+	for name, tc := range map[string]struct {
+		change func(*List)
+		record []byte
+	}{
+		"another username": {func(l *List) { l.Username = "mallory" }, n.record},
+		"another host":     {func(l *List) { l.Host = "other.example.org" }, n.record},
+		"the same version": {func(l *List) { l.Version = 1 }, n.record},
+		"reused device id": {func(l *List) { l.Entries[0].DeviceID, l.Entries[0].RecordHash = 1, RecordHash(rec1) }, rec1},
+		"an old device":    {func(l *List) { l.Entries[0].DeviceID, l.Entries[0].RecordHash = 1, RecordHash(a.record) }, a.record},
+		"lower next id":    {func(l *List) { l.NextDeviceID, l.Entries[0].DeviceID, l.Entries[0].RecordHash = 2, 1, RecordHash(rec1) }, rec1},
+	} {
+		q := n.afterReset(a, tc.change)
+		q.Host, q.Records = "", [][]byte{tc.record}
+		if q.Host = a.list.Host; name == "another host" {
+			q.Host = "other.example.org"
+		}
+		if _, err := VerifyIdentity(q); err == nil {
+			t.Errorf("reset with %s accepted", name)
+		}
+	}
+}
+
+// A linked device knows only fingerprint and version (§12.2).
+func TestPinnedFingerprint(t *testing.T) {
+	a := newFixture(t)
+	b, ab := a.reset()
+	fa, fb := must(AccountFingerprint(a.id, a.aik.PublicKey())), must(AccountFingerprint(a.id, b.aik.PublicKey()))
+	other := Fingerprint{1}
+	for name, tc := range map[string]struct {
+		of      *fixture
+		fp      *Fingerprint
+		version uint32
+		resets  []SignedReset
+		err     error
+		changed bool
+		list    bool
+	}{
+		"same key, same list":              {a, &fa, 1, nil, nil, false, false},
+		"same key, older list":             {a, &fa, 2, nil, ErrListOlder, false, false},
+		"reset since":                      {b, &fa, 1, []SignedReset{*ab}, nil, true, true},
+		"reset since, chain withheld":      {b, &fa, 1, nil, ErrKeyChain, false, false},
+		"server shows the state before it": {a, &fb, 2, nil, ErrKeyChain, false, false},
+		"another account":                  {a, &other, 1, nil, ErrKeyChain, false, false},
+	} {
+		q := tc.of.query()
+		q.PinnedFingerprint, q.PinnedVersion, q.Resets = tc.fp, tc.version, tc.resets
+		id, err := VerifyIdentity(q)
+		if err != tc.err || err == nil && (id.KeyChanged != tc.changed || id.ListChanged != tc.list) {
+			t.Errorf("%s: %+v, %v", name, id, err)
+		}
+	}
+}
+
+func TestDeletionFromPin(t *testing.T) {
+	a := newFixture(t)
+	b, ab := a.reset()
+	stranger := must(cryptocore.GenerateCompositeKey())
+	sig := func(k *cryptocore.CompositePrivateKey) []byte { return must(SignDelete(k, a.id, testNow)) }
+	pa := a.aik.PublicKey()
+	for name, tc := range map[string]struct {
+		pinned []byte
+		resets []SignedReset
+		sig    []byte
+		err    error
+	}{
+		"by the pinned key":            {pa, nil, sig(a.aik), nil},
+		"after a reset we missed":      {pa, []SignedReset{*ab}, sig(b.aik), nil},
+		"after a reset, without chain": {pa, nil, sig(b.aik), ErrSignature},
+		"old key after a reset":        {pa, []SignedReset{*ab}, sig(a.aik), ErrSignature},
+		"by a stranger":                {pa, nil, sig(stranger), ErrSignature},
+		"stranger with a chain":        {pa, []SignedReset{*must(SignReset(stranger, a.id, b.aik.PublicKey(), a.raw))}, sig(b.aik), ErrKeyChain},
+		"no pin":                       {nil, nil, sig(a.aik), ErrPinned},
+	} {
+		if err := VerifyDeletion(a.id, tc.pinned, tc.resets, testNow, tc.sig); err != tc.err {
+			t.Errorf("%s: %v, want %v", name, err, tc.err)
+		}
+	}
+	if err := VerifyDeletion(a.id, pa, nil, testNow+1, sig(a.aik)); err != ErrSignature {
+		t.Errorf("another time: %v", err)
+	}
+}

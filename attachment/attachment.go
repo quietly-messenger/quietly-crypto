@@ -229,6 +229,7 @@ type Decryptor struct {
 	digest hash.Hash
 	want   []byte
 	buf    []byte // ciphertext of the current chunk
+	plain  []byte // room for one decrypted chunk
 	size   uint64
 	left   uint64 // file bytes not returned yet
 	todo   uint64 // bytes of the object not opened yet
@@ -268,7 +269,8 @@ func (d *Decryptor) Update(p []byte) ([]byte, error) {
 		d.done = true
 		return nil, ErrCorrupt
 	}
-	var out []byte
+	// The whole output fits, so no half-filled copy of the file is left behind.
+	out := make([]byte, 0, len(d.buf)+len(p))
 	for len(p) > 0 {
 		want := int(min(d.todo, sealedSize))
 		n := min(want-len(d.buf), len(p))
@@ -279,11 +281,13 @@ func (d *Decryptor) Update(p []byte) ([]byte, error) {
 		}
 		d.digest.Write(d.buf)
 		d.todo -= uint64(want)
-		data, err := d.aead.Open(nil, nonce(d.chunk, d.todo == 0), d.buf, nil)
+		data, err := d.aead.Open(d.plain[:0], nonce(d.chunk, d.todo == 0), d.buf, nil)
 		if err != nil {
 			d.done = true
+			cryptocore.Wipe(out)
 			return nil, ErrCorrupt
 		}
+		d.plain = data[:0]
 		if d.chunk == 0 {
 			if binary.BigEndian.Uint64(data) != d.size {
 				d.done = true
@@ -298,6 +302,7 @@ func (d *Decryptor) Update(p []byte) ([]byte, error) {
 		for _, b := range data[file:] {
 			if b != 0 {
 				d.done = true
+				cryptocore.Wipe(out)
 				return nil, ErrCorrupt
 			}
 		}
@@ -318,10 +323,12 @@ func (d *Decryptor) Finish() error {
 	return nil
 }
 
-// Close drops what the decryptor holds. It may be called at any time.
+// Close wipes the plaintext that the decryptor holds. It may be called at any
+// time.
 func (d *Decryptor) Close() {
 	d.done = true
-	d.buf, d.aead = nil, nil
+	cryptocore.Wipe(d.plain[:cap(d.plain)])
+	d.buf, d.plain, d.aead = nil, nil, nil
 }
 
 // Encrypt encrypts size bytes of src to dst. It fails if src is shorter or
