@@ -2,6 +2,7 @@ package session
 
 import (
 	"bytes"
+	"crypto/sha256"
 	"encoding/binary"
 	"fmt"
 	"slices"
@@ -516,49 +517,57 @@ func TestChoose(t *testing.T) {
 	copied := func(i Info) Info { i.ReceiveOnly = true; return i }
 	waiting := func(i Info, since uint64) Info { i.WaitingSinceMS = since; return i }
 	hash := func(i Info, b byte) Info { i.Transcript = th(b); return i }
+	none, ever := History{}, History{EverConfirmed: true}
+	since := func(at uint64) History { return History{WaitingSinceMS: at} }
 	for name, tc := range map[string]struct {
 		infos []Info
+		h     History
 		want  int
 	}{
-		"none":                                 {nil, -1},
-		"own new":                              {[]Info{own(1, fresh)}, 0},
-		"own new, too old":                     {[]Info{own(1, old)}, -1},
-		"own new, exactly a day":               {[]Info{own(1, old+1)}, 0},
-		"proven before own of same generation": {[]Info{own(1, fresh), first(1)}, 1},
-		"own with higher generation":           {[]Info{good(1), own(2, fresh)}, 1},
-		"highest generation":                   {[]Info{first(1), first(3), first(2)}, 1},
-		"tie":                                  {[]Info{hash(first(1), 2), hash(first(1), 1)}, 1},
-		"new generation is not confirmed yet":  {[]Info{good(1), first(2)}, 0},
-		"same generation, smaller TH, forged":  {[]Info{hash(good(1), 9), hash(first(1), 0)}, 0},
-		"new generation confirmed":             {[]Info{good(1), good(2)}, 1},
-		"two own, newest":                      {[]Info{own(1, fresh), own(2, fresh)}, 1},
+		"none":                                 {nil, none, -1},
+		"own new":                              {[]Info{own(1, fresh)}, none, 0},
+		"own new, too old":                     {[]Info{own(1, old)}, none, -1},
+		"own new, exactly a day":               {[]Info{own(1, old+1)}, none, 0},
+		"proven before own of same generation": {[]Info{own(1, fresh), first(1)}, none, 1},
+		"highest generation":                   {[]Info{first(1), first(3), first(2)}, none, 1},
+		"tie":                                  {[]Info{hash(first(1), 2), hash(first(1), 1)}, none, 1},
+		"two own, newest":                      {[]Info{own(1, fresh), own(2, fresh)}, none, 1},
 
-		// The own start replaced broken sessions. When it expires, the next own
-		// start follows and not the broken session.
-		"own expired, the rest is set aside":   {[]Info{aside(good(1)), own(2, old)}, -1},
-		"own expired, older session confirmed": {[]Info{good(1), own(2, old)}, -1},
-		"older own expired, session after it":  {[]Info{good(2), own(1, old)}, 0},
-		"only sessions set aside":              {[]Info{aside(good(1)), aside(first(2))}, -1},
+		"new generation is not confirmed yet": {[]Info{good(1), first(2)}, none, 0},
+		"same generation, smaller TH, forged": {[]Info{hash(good(1), 9), hash(first(1), 0)}, none, 0},
+		"new generation confirmed":            {[]Info{good(1), good(2)}, none, 1},
+		"confirmed beats a newer own start":   {[]Info{good(1), own(2, fresh)}, ever, 0},
 
-		"set aside goes last":               {[]Info{aside(good(3)), good(2)}, 1},
-		"own wins over set aside":           {[]Info{aside(good(3)), own(2, fresh)}, 1},
-		"own set aside":                     {[]Info{good(1), aside(own(2, fresh))}, 0},
-		"confirmed, aside; first one waits": {[]Info{aside(good(1)), first(2)}, -1},
+		// Starting over sets the others aside. If nobody answers the start in
+		// time, a confirmed session may still be good.
+		"own wins over set aside":               {[]Info{aside(good(3)), own(2, fresh)}, ever, 1},
+		"own expired, confirmed set aside":      {[]Info{aside(good(1)), own(2, old)}, ever, 0},
+		"own expired, confirmed works again":    {[]Info{good(1), own(2, old)}, ever, 0},
+		"own expired, unconfirmed set aside":    {[]Info{aside(first(1)), own(2, old)}, none, -1},
+		"own expired, only forged ones":         {[]Info{first(maxGeneration), own(2, old)}, ever, -1},
+		"only sessions set aside, no own start": {[]Info{aside(good(1)), aside(first(2))}, ever, -1},
+		"set aside goes last":                   {[]Info{aside(good(3)), good(2)}, ever, 1},
+		"own set aside":                         {[]Info{good(1), aside(own(2, fresh))}, ever, 0},
 
-		// A forged first message with the highest generation does not block an
-		// own start.
-		"forged high generation":             {[]Info{good(1), first(maxGeneration), own(2, fresh)}, 2},
-		"waiting for confirmation":           {[]Info{waiting(first(5), fresh)}, 0},
-		"waited too long":                    {[]Info{waiting(first(5), old)}, -1},
-		"waited too long, own start":         {[]Info{waiting(first(5), old), own(1, fresh)}, 1},
-		"confirmed in the meantime":          {[]Info{waiting(good(5), old)}, 0},
-		"receive-only":                       {[]Info{copied(good(5)), good(1)}, 1},
-		"only receive-only":                  {[]Info{copied(good(5)), copied(own(6, fresh))}, -1},
-		"clock a little behind the fetch":    {[]Info{own(1, now+clockToleranceMS)}, 0},
-		"clock was far ahead at the fetch":   {[]Info{own(1, now+clockToleranceMS+1)}, -1},
-		"clock was far ahead at the sending": {[]Info{waiting(first(5), now+clockToleranceMS+1)}, -1},
+		// The peer has confirmed a session before, so what it does not confirm
+		// may be forged, also when the confirmed session is gone.
+		"confirmed one gone":                 {[]Info{first(5)}, ever, -1},
+		"confirmed one gone, own start":      {[]Info{first(maxGeneration), own(1, fresh)}, ever, 1},
+		"confirmed one aside":                {[]Info{aside(good(1)), first(2)}, ever, -1},
+		"confirmed one from an old copy":     {[]Info{copied(good(1)), first(2), own(1001, fresh)}, none, 2},
+		"waiting for confirmation":           {[]Info{waiting(first(5), fresh)}, since(fresh), 0},
+		"waited too long":                    {[]Info{waiting(first(5), old)}, none, -1},
+		"waited too long, own start":         {[]Info{waiting(first(5), old), own(1, fresh)}, none, 1},
+		"waited in another session before":   {[]Info{first(5)}, since(old), -1},
+		"waiting for somebody, then no more": {[]Info{good(5)}, since(old), 0},
+
+		"receive-only":                       {[]Info{copied(good(5)), good(1)}, ever, 1},
+		"only receive-only":                  {[]Info{copied(good(5)), copied(own(6, fresh))}, ever, -1},
+		"clock a little behind the fetch":    {[]Info{own(1, now+clockToleranceMS)}, none, 0},
+		"clock was far ahead at the fetch":   {[]Info{own(1, now+clockToleranceMS+1)}, none, -1},
+		"clock was far ahead at the sending": {[]Info{first(5)}, since(now + clockToleranceMS + 1), -1},
 	} {
-		if got := Choose(tc.infos, now); got != tc.want {
+		if got := Choose(tc.infos, tc.h, now); got != tc.want {
 			t.Errorf("%s: %d, want %d", name, got, tc.want)
 		}
 	}
@@ -568,38 +577,43 @@ func TestEvict(t *testing.T) {
 	at := func(confirmed bool, gen uint32, used uint64) Info {
 		return Info{Proven: true, Confirmed: confirmed, Generation: gen, LastDecryptedMS: used}
 	}
+	own := func(gen uint32, used uint64) Info { return Info{Initiator: true, Generation: gen, FetchedAtMS: used} }
+	h := History{EverConfirmed: true}
 	infos := []Info{at(true, 9, 1), at(true, 2, 2), at(true, 3, 3), at(true, 4, 4), at(true, 5, 5)}
 	for i := range uint64(5) {
 		infos = append(infos, at(false, uint32(20+i), 10+i))
 	}
-	if got := Evict(infos, now, -1); got != nil {
-		t.Errorf("five of each: %v", got)
+	for i := range uint64(5) {
+		infos = append(infos, own(uint32(10+i), 20+i))
 	}
-	// Forged first messages push out each other and no confirmed session.
-	many := slices.Clone(infos)
+	with := func(more ...Info) []Info { return append(slices.Clone(infos), more...) }
+	for name, tc := range map[string]struct {
+		infos []Info
+		at    int
+		want  []int
+	}{
+		"five of each": {infos, -1, nil},
+		// Session 0 is the chosen one, though it is the oldest.
+		"a sixth confirmed one": {with(at(true, 1, 6)), 15, []int{1}},
+		// What was just decrypted stays, whatever its time.
+		"a sixth one that is being processed": {with(at(true, 1, 0)), 15, []int{1}},
+		"two more own starts":                 {with(own(30, 30), own(31, 31)), -1, []int{10, 11}},
+		// A time from a clock that was wrong does not keep a session for good.
+		"a time in the future":        {with(at(false, 1, now+clockToleranceMS+1)), -1, []int{15}},
+		"a time a little ahead of us": {with(at(false, 1, now+clockToleranceMS)), -1, []int{5}},
+	} {
+		if got := Evict(tc.infos, h, now, tc.at); !slices.Equal(got, tc.want) {
+			t.Errorf("%s: %v, want %v", name, got, tc.want)
+		}
+	}
+	// Forged first messages push out each other and nothing else.
+	var many []Info
 	for i := range uint64(20) {
 		many = append(many, at(false, uint32(100+i), 100+i))
 	}
-	got := Evict(many, now, len(many)-1)
-	if len(got) != 20 || got[0] != 5 || got[19] != 24 {
+	got := Evict(with(many...), h, now, 34)
+	if len(got) != 20 || got[0] != 5 || got[4] != 9 || got[5] != 15 || got[19] != 29 {
 		t.Errorf("twenty forged ones: %v", got)
-	}
-	// Session 0 is the chosen one, though it is the oldest.
-	if got := Evict(append(slices.Clone(infos), at(true, 1, 6)), now, 10); !slices.Equal(got, []int{1}) {
-		t.Errorf("a sixth confirmed one: %v", got)
-	}
-	// The one that was just decrypted stays, whatever its time.
-	if got := Evict(append(slices.Clone(infos), at(true, 1, 0)), now, 10); !slices.Equal(got, []int{1}) {
-		t.Errorf("a sixth confirmed one that is being processed: %v", got)
-	}
-	// An own start counts with its own time.
-	start := Info{Initiator: true, Generation: 1, FetchedAtMS: 9}
-	if got := Evict(append(slices.Clone(infos), start), now, -1); !slices.Equal(got, []int{10}) {
-		t.Errorf("an old own start: %v", got)
-	}
-	start.FetchedAtMS = 50
-	if got := Evict(append(slices.Clone(infos), start), now, -1); !slices.Equal(got, []int{5}) {
-		t.Errorf("a fresh own start: %v", got)
 	}
 }
 
@@ -641,7 +655,7 @@ func TestMarks(t *testing.T) {
 
 	sb.SetAside()
 	sb = store(sb)
-	if !sb.Info().SetAside || Choose([]Info{sb.Info()}, now) != -1 {
+	if !sb.Info().SetAside || Choose([]Info{sb.Info()}, History{}, now) != -1 {
 		t.Error("not set aside")
 	}
 	if _, err := sb.Open(p.b.self, e, now+7); err != nil {
@@ -836,5 +850,66 @@ func TestStoredSession(t *testing.T) {
 		if _, err := Import(b[:n]); err == nil {
 			t.Fatalf("%d of %d bytes accepted", n, len(b))
 		}
+	}
+}
+
+// TestInconsistentState: a stored session with a right checksum whose fields
+// contradict each other is not used.
+func TestInconsistentState(t *testing.T) {
+	p := newPair(t, true)
+	sb, _, err := p.b.respond(p.a, p.sealA("one"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	fresh := sb.Export()                       // responder that has not sent
+	must(sb.Seal(p.b.self, nil, 0, now))       // ... that has sent an accept message
+	waiting, own := sb.Export(), p.sa.Export() // initiator without an answer
+	q := established(t)
+	q.ba("x")
+	good := q.sa.Export() // confirmed initiator
+	const typeAt = 1 + 1 + 8 + 8 + 4 + 32 + 16 + 2 + 32 + cryptocore.Hybrid768PublicSize + 32 + 32 + 8 + 32 + 32 + 8 + 32 + 32
+	with := func(b []byte, change func([]byte)) []byte {
+		b = bytes.Clone(b[:len(b)-32])
+		change(b)
+		sum := sha256.Sum256(b)
+		return append(b, sum[:]...)
+	}
+	for name, b := range map[string][]byte{"fresh": fresh, "waiting": waiting, "own": own, "good": good} {
+		if _, err := Import(with(b, func([]byte) {})); err != nil {
+			t.Fatalf("%s: %v", name, err)
+		}
+	}
+	if fresh[typeAt] != 0 || waiting[typeAt] != TypeAccept || own[typeAt] != TypeInitial {
+		t.Fatal("the test looks at the wrong byte")
+	}
+	for name, b := range map[string][]byte{
+		"initiator that waits for confirmation": with(own, func(b []byte) { b[17] = 1 }),
+		"confirmed and waiting":                 with(good, func(b []byte) { b[17] = 1 }),
+		"unknown flag":                          with(good, func(b []byte) { b[1] |= 1 << 5 }),
+		"generation 0":                          with(good, func(b []byte) { clear(b[18:22]) }),
+		"role changed":                          with(good, func(b []byte) { b[1] ^= flagResponder }),
+		"initiator answered, not confirmed":     with(good, func(b []byte) { b[1] &^= flagConfirmed }),
+		"responder's first type confirmed":      with(fresh, func(b []byte) { b[1] |= flagConfirmed }),
+		"normal messages, not confirmed":        with(fresh, func(b []byte) { b[typeAt] = TypeNormal }),
+		"unknown type":                          with(fresh, func(b []byte) { b[typeAt] = 9 }),
+		"another tag":                           with(good, func(b []byte) { b[typeAt-32-32-8-32-32-8]++ }),
+	} {
+		if s, err := Import(b); err == nil {
+			t.Errorf("accepted: %s: %+v", name, s.Info())
+		}
+	}
+}
+
+// TestClockZero: a device whose clock says 0 still has marks that are set.
+func TestClockZero(t *testing.T) {
+	p := newPair(t, true)
+	e := must(Open(p.b.self, p.sealA("one")))
+	sb, _, err := Respond(p.b.self, e, p.a.dev, p.b.prekeys(must(e.Initial())), 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	must(sb.Seal(p.b.self, nil, 0, 0))
+	if in := sb.Info(); in.LastDecryptedMS == 0 || in.WaitingSinceMS == 0 {
+		t.Errorf("%+v", in)
 	}
 }

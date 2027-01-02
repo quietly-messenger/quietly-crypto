@@ -31,6 +31,7 @@ type client struct {
 	sessions []stored
 	replay   map[[32]byte]bool
 	highest  uint32
+	hist     History
 	now      uint64
 	count    int
 	got      map[string]int
@@ -50,7 +51,7 @@ func (c *client) infos() []Info {
 }
 
 func (c *client) evict(at int) {
-	for i, gone := range Evict(c.infos(), c.now, at) {
+	for i, gone := range Evict(c.infos(), c.hist, c.now, at) {
 		c.sessions = append(c.sessions[:gone-i], c.sessions[gone-i+1:]...)
 	}
 }
@@ -85,10 +86,10 @@ func (c *client) startOver() {
 }
 
 func (c *client) send(text string) []byte {
-	at := Choose(c.infos(), c.now)
+	at := Choose(c.infos(), c.hist, c.now)
 	if at < 0 {
 		c.start(len(c.sessions) > 0)
-		at = Choose(c.infos(), c.now)
+		at = Choose(c.infos(), c.hist, c.now)
 	}
 	return c.sendIn(at, text)
 }
@@ -151,6 +152,7 @@ func (c *client) receive(blob []byte) (string, error) {
 	me.mark = me.mark || marked
 	in := c.infos()[at]
 	if in.Confirmed {
+		c.hist = History{EverConfirmed: true}
 		c.highest = max(c.highest, in.Generation)
 		if me.mark {
 			me.mark = false
@@ -181,7 +183,7 @@ func (c *client) answer() []byte {
 
 func (c *client) chosen() [32]byte {
 	infos := c.infos()
-	at := Choose(infos, c.now)
+	at := Choose(infos, c.hist, c.now)
 	if at < 0 {
 		return [32]byte{}
 	}
@@ -281,10 +283,10 @@ func TestRandomSchedules(t *testing.T) {
 			}
 			for _, c := range []*client{a, b} {
 				infos := c.infos()
-				if at := Choose(infos, c.now); at < 0 || !infos[at].Confirmed {
+				if at := Choose(infos, c.hist, c.now); at < 0 || !infos[at].Confirmed {
 					t.Error("the chosen session is not confirmed")
 				}
-				if len(infos) > 2*MaxSessionsPerDevice {
+				if len(infos) > 3*MaxSessionsPerDevice {
 					t.Errorf("%d sessions", len(infos))
 				}
 			}
@@ -328,6 +330,7 @@ type ruleSide struct {
 	sessions map[int]*ruleSession
 	deleted  map[int]bool // in the replay cache
 	highest  uint32
+	hist     History
 	count    int
 	bad      int // envelopes in a row that did not decrypt
 	broken   bool
@@ -365,14 +368,14 @@ func runRules(rng *rand.Rand) string {
 	}
 	choose := func(me int) int {
 		infos, ids := list(me)
-		if at := Choose(infos, clock); at >= 0 {
+		if at := Choose(infos, side[me].hist, clock); at >= 0 {
 			return ids[at]
 		}
 		return -1
 	}
 	evict := func(me, processing int) {
 		infos, ids := list(me)
-		for _, i := range Evict(infos, clock, slices.Index(ids, processing)) {
+		for _, i := range Evict(infos, side[me].hist, clock, slices.Index(ids, processing)) {
 			delete(side[me].sessions, ids[i])
 			side[me].deleted[ids[i]] = true
 		}
@@ -402,6 +405,9 @@ func runRules(rng *rand.Rand) string {
 				m.msgType, m.rs = TypeInitial, s.rs
 			} else if s.WaitingSinceMS == 0 {
 				s.WaitingSinceMS = clock
+				if side[me].hist.WaitingSinceMS == 0 {
+					side[me].hist.WaitingSinceMS = clock
+				}
 			}
 		}
 		net = append(net, m)
@@ -441,6 +447,7 @@ func runRules(rng *rand.Rand) string {
 		s.mark = s.mark || m.rs
 		if s.Confirmed {
 			me.bad = 0
+			me.hist = History{EverConfirmed: true}
 			me.highest = max(me.highest, s.Generation)
 			if s.mark {
 				s.mark = false
