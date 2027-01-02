@@ -39,11 +39,26 @@ wire formats and domain-separation constants from the server's
 `api/v1/PROTOCOL.md`. The `pow` and `safety` packages implement the shared
 proof-of-work (§4) and safety-number fingerprint (§9.5).
 
+### Protocol v2
+
+Protocol v2 (`quietly-server/api/v2/PROTOCOL.md`) is being added next to v1, and v1 will be removed once the server and the client have moved. The v2 code does not read v1 constants or keys, and there is no fallback from v2 to v1.
+
+| Package | What it holds |
+|---|---|
+| `cryptocore` | composite ML-DSA-65 + Ed25519 signatures, X25519 + ML-KEM-768 / 1024 key pairs, `LabelHash`, `KDF` |
+| `account` | account key, recovery code, device records, signed device list, resets, prekey manifests and bundles, safety number, request signatures; used by client and server |
+| `session` | the conversation between two devices: hybrid handshake, ratchet with ML-KEM in every step, sealed sender, padding, choice between sessions; client only |
+| `attachment` | photos and files: streaming encryption and decryption, padding, `ObjectSize`, `ValidObjectSize` for the server |
+| `pow` | `NewChallenge`, `SolveRegistration`, `Intro`: proof of work for registration and first contact |
+
+Known answers are in `*/testdata`. `scripts/check_vectors.py` recomputes them in Python without using this library.
+
 ## Layout
 
 ```
 quietly/          shared protocol constants: version + domain strings
 cryptocore/       shared primitives (package cryptocore)
+account/          shared v2 identity: account key, device list, prekeys (package account)
 identity/         shared identity keys, bundles, signatures (package identity)
 auth/             shared request authentication (package auth)
 protocol/         client-only X3DH, Double Ratchet, sealed sender (package protocol)

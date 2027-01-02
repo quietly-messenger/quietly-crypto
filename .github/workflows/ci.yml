@@ -36,6 +36,22 @@ jobs:
             echo "== $f"
             go test ./protocol -run '^$' -fuzz "$f" -fuzztime 10s
           done
+          go test ./account -run '^$' -fuzz FuzzParsers -fuzztime 20s
+          go test ./attachment -run '^$' -fuzz FuzzDecrypt -fuzztime 10s
+          go test ./session -run '^$' -fuzz FuzzPayload -fuzztime 20s -fuzzminimizetime 20x
+          go test ./session -run '^$' -fuzz FuzzImport -fuzztime 20s -fuzzminimizetime 20x
+
+  # The known answers of protocol v2, recomputed by a second implementation that
+  # shares no code with the library.
+  vectors:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5.6.0
+        with:
+          python-version: "3.13"
+      - run: pip install cryptography==50.0.1
+      - run: python3 scripts/check_vectors.py
 
   # The audit's F-29 (Unpad int truncation on 32-bit) was invisible to the
   # amd64-only suite: build/vet the whole tree for arm/386 and run
