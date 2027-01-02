@@ -13,6 +13,7 @@ import struct
 
 from cryptography.hazmat.primitives import hashes
 from cryptography.hazmat.primitives.asymmetric import ed25519, mldsa, mlkem, x25519
+from cryptography.hazmat.primitives.ciphers.aead import ChaCha20Poly1305
 from cryptography.hazmat.primitives.kdf.hkdf import HKDF
 
 ROOT = pathlib.Path(__file__).resolve().parent.parent
@@ -182,6 +183,26 @@ def check_account():
                      + struct.pack(">Q", n))), v["intro_nonce"])
 
 
+def padme(n):
+    e = n.bit_length() - 1
+    low = e - e.bit_length()
+    return (n + (1 << low) - 1) >> low << low
+
+
+def check_attachments():
+    for v in load("attachment/testdata/vectors.json"):
+        size = v["size"]
+        plain = bytes((i * 7 + (i >> 8)) & 255 for i in range(size))
+        data = struct.pack(">Q", size) + plain
+        data += bytes(max(padme(len(data)), 32768) - len(data))
+        aead = ChaCha20Poly1305(KDF(bytes.fromhex(v["key"]), Z32, "quietly/2 attachment", b"", 32))
+        pieces = [data[i:i + 65536] for i in range(0, len(data), 65536)]
+        obj = b"".join(aead.encrypt(i.to_bytes(11, "big") + bytes([i == len(pieces) - 1]), p, None)
+                       for i, p in enumerate(pieces))
+        same(f"attachment of {size} bytes", (len(obj), hashlib.sha256(obj).hexdigest()), (v["object_size"], v["digest"]))
+
+
 if __name__ == "__main__":
     check_account()
+    check_attachments()
     print(f"{count} checks passed")
