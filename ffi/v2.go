@@ -87,6 +87,11 @@ func quietly_v2_self_new(in *C.uchar, inLen C.int, out *C.uchar, outCap C.int, o
 	return callV2("self_new", in, inLen, out, outCap, outLen)
 }
 
+//export quietly_v2_device_id_new
+func quietly_v2_device_id_new(in *C.uchar, inLen C.int, out *C.uchar, outCap C.int, outLen *C.int) C.int {
+	return callV2("device_id_new", in, inLen, out, outCap, outLen)
+}
+
 //export quietly_v2_list_first
 func quietly_v2_list_first(in *C.uchar, inLen C.int, out *C.uchar, outCap C.int, outLen *C.int) C.int {
 	return callV2("list_first", in, inLen, out, outCap, outLen)
@@ -125,6 +130,11 @@ func quietly_v2_identity_verify(in *C.uchar, inLen C.int, out *C.uchar, outCap C
 //export quietly_v2_recovery_check
 func quietly_v2_recovery_check(in *C.uchar, inLen C.int, out *C.uchar, outCap C.int, outLen *C.int) C.int {
 	return callV2("recovery_check", in, inLen, out, outCap, outLen)
+}
+
+//export quietly_v2_account_compare
+func quietly_v2_account_compare(in *C.uchar, inLen C.int, out *C.uchar, outCap C.int, outLen *C.int) C.int {
+	return callV2("account_compare", in, inLen, out, outCap, outLen)
 }
 
 //export quietly_v2_prekeys_new

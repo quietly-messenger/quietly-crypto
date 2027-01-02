@@ -3,6 +3,7 @@ package account
 import (
 	"bytes"
 	"encoding/binary"
+	"slices"
 
 	"github.com/quietly-messenger/quietly-crypto/cryptocore"
 	"github.com/quietly-messenger/quietly-crypto/quietly"
@@ -56,6 +57,10 @@ type IdentityQuery struct {
 
 	PinnedKey  []byte // nil for an account never seen before
 	PinnedList []byte // the stored list under PinnedKey, nil if there is none
+	// PinnedRemoved are the ids of all devices that this client has seen removed
+	// under the pinned key, whatever the kind of pin. None of them may come back
+	// under that key.
+	PinnedRemoved []uint16
 
 	// A device that was linked later knows its contacts only by what the grant
 	// says (§12.2): the fingerprint of the account key and the version of the
@@ -84,7 +89,9 @@ type Identity struct {
 	// Devices are the listed devices that the server still serves, with this
 	// suite. Only these may be written to.
 	Devices []*Device
-	// Removed are the devices of the pinned list that are gone.
+	// Removed are the devices of the pinned list that are gone. After a reset
+	// these are all of them, and a new device may have the same id: what is kept
+	// per device belongs to its DeviceIdent, never to the id alone.
 	Removed []uint16
 }
 
@@ -147,27 +154,18 @@ func VerifyIdentity(q *IdentityQuery) (*Identity, error) {
 	}
 	id.KeyChanged = pinned != nil && !bytes.Equal(pinned, q.Key)
 	id.ListChanged = q.PinnedVersion == 0 || q.PinnedKey != nil || list.Version != q.PinnedVersion
-	if q.PinnedKey == nil && q.PinnedVersion != 0 {
-		if list.Version < q.PinnedVersion {
-			return nil, ErrListOlder
-		}
-		if list.Version-q.PinnedVersion > MaxListJump {
-			return nil, ErrListJump
-		}
+	// Numbers and ids are compared only between lists under one account key
+	// (§3.3).
+	if q.PinnedKey == nil && !id.KeyChanged && list.Version < q.PinnedVersion {
+		return nil, ErrListOlder
 	}
 	if old != nil {
 		switch {
 		case id.KeyChanged:
-			// The rules for two lists of one account hold across a reset too
-			// (§3.3), and nothing but new devices comes out of it. So a stolen
-			// old key cannot give a contact another name or bring a device back.
-			if err := old.CheckUpdate(list); err != nil {
+			// Whoever had the old key may have used up its numbers, so a reset
+			// is not bound by them (§3.6). Only the names stay.
+			if err := old.checkNames(list); err != nil {
 				return nil, err
-			}
-			for _, e := range list.Entries {
-				if e.DeviceID < old.NextDeviceID {
-					return nil, malformed("device %d survived an identity reset", e.DeviceID)
-				}
 			}
 			id.Removed = old.Removed(&List{})
 		case bytes.Equal(q.PinnedList, q.List):
@@ -179,6 +177,15 @@ func VerifyIdentity(q *IdentityQuery) (*Identity, error) {
 				return nil, err
 			}
 			id.Removed = old.Removed(list)
+		}
+	}
+	// After the versions: an older list naturally has devices that were removed
+	// later, and the user is to hear that it is older.
+	if pinned != nil && !id.KeyChanged {
+		for _, e := range list.Entries {
+			if slices.Contains(q.PinnedRemoved, e.DeviceID) {
+				return nil, malformed("device %d was removed before", e.DeviceID)
+			}
 		}
 	}
 	for _, rec := range q.Records {

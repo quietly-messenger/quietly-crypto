@@ -2,9 +2,11 @@ package capi
 
 import (
 	"bytes"
+	"cmp"
 	"crypto/sha256"
 	"encoding/base64"
 	"encoding/binary"
+	"errors"
 	"slices"
 
 	"github.com/quietly-messenger/quietly-crypto/account"
@@ -234,12 +236,7 @@ func packSelf(id account.UserID, deviceID uint16, ident account.DeviceIdent, key
 	return withSum(append(b, keys...))
 }
 
-func signList(code []byte, l *account.List) ([][]byte, error) {
-	key, err := account.KeyFromRecoveryCode(code)
-	if err != nil {
-		return nil, err
-	}
-	defer key.Wipe()
+func signList(key *cryptocore.CompositePrivateKey, l *account.List) ([][]byte, error) {
 	raw, sig, err := account.SignList(key, l)
 	if err != nil {
 		return nil, errArgument
@@ -264,31 +261,55 @@ func listFirst(a *Args) ([][]byte, error) {
 	if id, err := account.DeriveUserID(key.PublicKey()); err != nil || id != r.UserID || r.DeviceID != 1 {
 		return nil, errArgument
 	}
-	return signList(code, &account.List{
+	return signList(key, &account.List{
 		UserID: r.UserID, Version: 1, IssuedAt: issued, NextDeviceID: 2, Username: username, Host: host,
 		Entries: []account.ListEntry{{DeviceID: 1, Primary: true, Suite: quietly.SuiteV2, RecordHash: account.RecordHash(record)}},
 	})
 }
 
-// listNext makes the list after current: some devices go, some come, and one is
-// the primary. It serves linking, removing, refreshing, a restore and a reset.
-//
-// skip is for a device that did not hold the account key before: it cannot know
-// whether current is the newest list (§3.5). So the version and next_device_id
-// grow by RestoreStep, and a new device gets the last id below the new
-// next_device_id. That is every restore, and a reset from such a device.
-func listNext(a *Args) ([][]byte, error) {
-	code, curKey, raw, sig := a.recoveryCode(), a.Fixed(account.PublicKeySize), a.Bytes(), a.Bytes()
-	issued, add, remove, primary := a.u64(), a.List(), a.List(), a.u16()
-	skip := a.bool()
-	gone := map[uint16]bool{}
-	for _, r := range remove {
+// change reads why a new list is made.
+func (a *Args) change() account.Change {
+	c := account.Change(a.u8())
+	if c > account.ChangeReset {
+		a.bad = true
+	}
+	return c
+}
+
+func (a *Args) deviceIDs() (out []uint16) {
+	for _, r := range a.List() {
 		if len(r) != 2 {
 			a.bad = true
-			break
+			return nil
 		}
-		gone[binary.BigEndian.Uint16(r)] = true
+		out = append(out, binary.BigEndian.Uint16(r))
 	}
+	return out
+}
+
+func deviceIDNew(a *Args) ([][]byte, error) {
+	raw, seen, change := a.Bytes(), a.deviceIDs(), a.change()
+	if err := a.done(); err != nil {
+		return nil, err
+	}
+	cur, err := account.ParseList(raw)
+	if err != nil {
+		return nil, err
+	}
+	id, err := cur.NewDeviceID(change, seen)
+	if err != nil {
+		return nil, err
+	}
+	return [][]byte{u16(id)}, nil
+}
+
+// listNext makes the list after current: some devices go, some come, and one is
+// the primary. change says why: the primary links, removes or refreshes; another
+// device restores; or the account gets a new key. The numbers of the list follow
+// from it (§3.5, §3.6).
+func listNext(a *Args) ([][]byte, error) {
+	code, curKey, raw, sig := a.recoveryCode(), a.Fixed(account.PublicKeySize), a.Bytes(), a.Bytes()
+	issued, add, gone, primary, change := a.u64(), a.List(), a.deviceIDs(), a.u16(), a.change()
 	if err := a.done(); err != nil {
 		return nil, err
 	}
@@ -299,58 +320,62 @@ func listNext(a *Args) ([][]byte, error) {
 	if err != nil {
 		return nil, err
 	}
-	for id := range gone {
-		if !cur.Has(id) {
-			return nil, errArgument
-		}
-	}
-	next := *cur
-	next.Version++
-	if skip {
-		if len(add) > 1 {
-			return nil, errArgument
-		}
-		next.Version += account.RestoreStep - 1
-		next.NextDeviceID += account.RestoreStep - uint16(len(add))
-	}
-	next.IssuedAt = issued
-	next.Entries = nil
-	for _, e := range cur.Entries {
-		if !gone[e.DeviceID] {
-			next.Entries = append(next.Entries, e)
-		}
-	}
-	for _, rec := range add {
-		r, err := account.ParseRecord(rec)
-		if err != nil || r.UserID != cur.UserID || r.DeviceID != next.NextDeviceID {
-			return nil, errArgument
-		}
-		next.Entries = append(next.Entries, account.ListEntry{DeviceID: r.DeviceID, Suite: quietly.SuiteV2, RecordHash: account.RecordHash(rec)})
-		next.NextDeviceID++
-	}
-	for i := range next.Entries {
-		next.Entries[i].Primary = next.Entries[i].DeviceID == primary
-	}
-	if cur.CheckUpdate(&next) != nil {
-		return nil, errArgument
-	}
 	key, err := account.KeyFromRecoveryCode(code)
 	if err != nil {
 		return nil, err
 	}
 	defer key.Wipe()
-	// Another key than the one that signed the current list: that is a reset,
-	// which leaves nothing but one new device (§3.6).
-	if !bytes.Equal(key.PublicKey(), curKey) {
-		if len(next.Entries) != 1 || cur.Has(next.Entries[0].DeviceID) {
-			return nil, errArgument
-		}
-	} else if restore := primary != cur.Primary(); skip != restore || restore && next.Has(cur.Primary()) {
-		// With the same key, only a restore makes another device the primary,
-		// and the old primary goes with it.
+	if bytes.Equal(key.PublicKey(), curKey) == (change == account.ChangeReset) || len(add) > 1 {
 		return nil, errArgument
 	}
-	return signList(code, &next)
+	next := *cur
+	next.IssuedAt = issued
+	next.Entries = nil
+	for _, e := range cur.Entries {
+		if !slices.Contains(gone, e.DeviceID) {
+			next.Entries = append(next.Entries, e)
+		}
+	}
+	for _, id := range gone {
+		if !cur.Has(id) {
+			return nil, errArgument
+		}
+	}
+	var device uint16
+	if len(add) == 1 {
+		r, err := account.ParseRecord(add[0])
+		if err != nil || r.UserID != cur.UserID {
+			return nil, errArgument
+		}
+		device = r.DeviceID
+		next.Entries = append(next.Entries, account.ListEntry{DeviceID: device, Suite: quietly.SuiteV2, RecordHash: account.RecordHash(add[0])})
+		slices.SortStableFunc(next.Entries, func(a, b account.ListEntry) int { return cmp.Compare(a.DeviceID, b.DeviceID) })
+	}
+	for i := range next.Entries {
+		next.Entries[i].Primary = next.Entries[i].DeviceID == primary
+	}
+	ok := false
+	switch change {
+	case account.ChangeOrdinary:
+		ok = primary == cur.Primary()
+	case account.ChangeRestore:
+		// Another device becomes the primary, and the old one goes. Only the
+		// device that restores can be new.
+		ok = primary != cur.Primary() && !next.Has(cur.Primary()) && (device == 0 || device == primary)
+	case account.ChangeReset:
+		ok = device != 0 && len(next.Entries) == 1
+	}
+	if !ok {
+		return nil, errArgument
+	}
+	next.Version, next.NextDeviceID, err = cur.NextNumbers(change, issued, device)
+	if errors.Is(err, account.ErrNumbers) {
+		return nil, err
+	}
+	if err != nil {
+		return nil, errArgument
+	}
+	return signList(key, &next)
 }
 
 func listInfo(a *Args) ([][]byte, error) {
@@ -423,6 +448,7 @@ func deleteVerify(a *Args) ([][]byte, error) {
 func (a *Args) identityQuery() *account.IdentityQuery {
 	q := &account.IdentityQuery{UserID: a.id(), Host: a.string(), Username: a.string()}
 	key, list := a.Optional(), a.Optional()
+	q.PinnedRemoved = a.deviceIDs()
 	if len(key) == len(account.Fingerprint{}) && (list == nil || len(list) == 4) {
 		q.PinnedFingerprint = (*account.Fingerprint)(key)
 		if list != nil {
@@ -482,6 +508,26 @@ func recoveryCheck(a *Args) ([][]byte, error) {
 		key.Wipe()
 	}
 	return append([][]byte{u8(byte(status))}, identityFields(id, q.List)...), nil
+}
+
+func accountCompare(a *Args) ([][]byte, error) {
+	id := a.id()
+	state := func() *account.State {
+		return &account.State{UserID: id, Key: a.Bytes(), Resets: a.resets(), List: a.Bytes(), ListSig: a.Bytes()}
+	}
+	own, server := state(), state()
+	if err := a.done(); err != nil {
+		return nil, err
+	}
+	standing, missing, err := own.Compare(server)
+	if err != nil {
+		return nil, err
+	}
+	var resets [][]byte
+	for _, r := range missing {
+		resets = append(resets, Pack(r.Statement, r.Signature))
+	}
+	return [][]byte{u8(byte(standing)), Pack(resets...)}, nil
 }
 
 func prekeysNew(a *Args) ([][]byte, error) {

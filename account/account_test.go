@@ -303,13 +303,13 @@ func manyEntries(devices, suites int) []ListEntry {
 func TestListSuccession(t *testing.T) {
 	f := newFixture(t)
 	two, _, rec := f.addDevice(f.list)
-	if err := f.list.CheckUpdate(two); err != nil {
+	if err := f.list.CheckNext(two); err != nil {
 		t.Fatal(err)
 	}
 	three := *two
 	three.Version++
 	three.Entries = two.Entries[:1]
-	if err := two.CheckUpdate(&three); err != nil {
+	if err := two.CheckNext(&three); err != nil {
 		t.Fatalf("removing a device: %v", err)
 	}
 	if got := two.Removed(&three); len(got) != 1 || got[0] != 2 {
@@ -318,23 +318,19 @@ func TestListSuccession(t *testing.T) {
 
 	back := *two
 	back.Version = 4
-	if three.CheckUpdate(&back) == nil {
+	if three.CheckNext(&back) == nil {
 		t.Error("a removed device came back")
 	}
-	if err := f.list.CheckUpdate(f.list); err != ErrListOlder {
+	if err := f.list.CheckNext(f.list); err != ErrListOlder {
 		t.Errorf("same version: %v", err)
 	}
-	if err := f.list.CheckUpdate(&three); err != nil {
+	if err := f.list.CheckNext(&three); err != nil {
 		t.Errorf("version skipped: %v", err)
 	}
 	far := *two
-	far.Version = 1 + MaxListJump
-	if err := f.list.CheckUpdate(&far); err != nil {
-		t.Errorf("jump of exactly the limit: %v", err)
-	}
-	far.Version++
-	if err := f.list.CheckUpdate(&far); err != ErrListJump {
-		t.Errorf("jump over the limit: %v", err)
+	far.Version = 1<<32 - 1
+	if err := f.list.CheckNext(&far); err != nil {
+		t.Errorf("a jump of any size: %v", err)
 	}
 	for name, change := range map[string]func(*List){
 		"next id decreased": func(l *List) { l.NextDeviceID = 1 },
@@ -348,7 +344,7 @@ func TestListSuccession(t *testing.T) {
 	} {
 		l := *two
 		change(&l)
-		if f.list.CheckUpdate(&l) == nil {
+		if f.list.CheckNext(&l) == nil {
 			t.Errorf("%s: accepted", name)
 		}
 	}
@@ -357,7 +353,7 @@ func TestListSuccession(t *testing.T) {
 	if _, devs, err := VerifyNextList(f.aik.PublicKey(), f.list, raw, sig, [][]byte{rec}); err != nil || len(devs) != 1 || devs[0].DeviceID != 2 {
 		t.Errorf("server: %v", err)
 	}
-	for version, want := range map[uint32]error{1 + MaxListJump: nil, 2 + MaxListJump: ErrListJump, 1: ErrListOlder} {
+	for version, want := range map[uint32]error{29_980_000: nil, 1<<32 - 1: nil, 1: ErrListOlder} {
 		l := *two
 		l.Version = version
 		raw, sig := f.signList(f.aik, &l)
@@ -529,24 +525,20 @@ func TestServerRules(t *testing.T) {
 	rest.Entries = []ListEntry{two.Entries[1]}
 	rest.Entries[0].Primary = true
 	raw3, sig3 := f.signList(f.aik, &rest)
-	if _, _, err := VerifyRestore(f.aik.PublicKey(), two, raw3, sig3, nil, 2); err != nil {
-		t.Errorf("restore on a linked device: %v", err)
+	restore := func(list, sig []byte, records ...[]byte) (*Restored, error) {
+		return VerifyRestore(&Restore{Key: f.aik.PublicKey(), Current: two, Stored: [][]byte{f.record, rec2}, List: list, ListSig: sig, Records: records})
 	}
-	if _, _, err := VerifyRestore(f.aik.PublicKey(), two, raw3, sig3, nil, 1); err == nil {
-		t.Error("restore for another device accepted")
+	if r, err := restore(raw3, sig3); err != nil || r.Signer.DeviceID != 2 || len(r.Added) != 0 || r.KeyChanged {
+		t.Errorf("restore on a linked device: %v", err)
 	}
 	// Restore on a fresh installation: device 3 is new.
 	fresh, _, rec3 := f.addDevice(two)
 	fresh.Entries[0], fresh.Entries[2].Primary = fresh.Entries[1], true
 	fresh.Entries = fresh.Entries[1:]
 	raw4, sig4 := f.signList(f.aik, fresh)
-	if _, devs, err := VerifyRestore(f.aik.PublicKey(), two, raw4, sig4, [][]byte{rec3}, 3); err != nil || len(devs) != 1 {
+	if r, err := restore(raw4, sig4, rec3); err != nil || r.Signer.DeviceID != 3 || len(r.Added) != 1 {
 		t.Errorf("restore on a fresh installation: %v", err)
 	}
-	if _, _, err := VerifyRestore(f.aik.PublicKey(), f.list, raw2, sig2, [][]byte{rec2}, 2); err == nil {
-		t.Error("restore that keeps the old primary accepted")
-	}
-
 	n, stmt := f.reset()
 	pub, npub := f.aik.PublicKey(), n.aik.PublicKey()
 	if _, d, err := VerifyReset(nil, pub, npub, f.list, stmt, n.raw, n.sig, n.record); err != nil || d.DeviceID != 2 {

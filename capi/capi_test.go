@@ -93,7 +93,7 @@ func newUser(t testing.TB, name string) *user {
 
 // query is what another client passes to identity_verify.
 func (u *user) query(pinnedKey, pinnedList []byte) [][]byte {
-	return [][]byte{u.id, []byte("q.example.org"), nil, pinnedKey, pinnedList, u.aik, nil, u.list, u.listSig, Pack(u.record)}
+	return [][]byte{u.id, []byte("q.example.org"), nil, pinnedKey, pinnedList, nil, u.aik, nil, u.list, u.listSig, Pack(u.record)}
 }
 
 func (u *user) peer() []byte {
@@ -293,14 +293,14 @@ func testAccount(t *testing.T) {
 	first := *a
 	l := do(t, "list_next", a.code, a.aik, a.list, a.listSig, u64(now+1), Pack(rec2), nil, u16(1), u8(0))
 	q := a.query(a.aik, a.list)
-	q[7], q[8], q[9] = l[0], l[1], Pack(a.record, rec2)
+	q[8], q[9], q[10] = l[0], l[1], Pack(a.record, rec2)
 	id := do(t, "identity_verify", q...)
 	if num(id[1]) != 0 || num(id[2]) != 1 || len(fields(id[3])) != 2 || len(id[4]) != 0 || num(id[5]) != 2 {
 		t.Error("list with a second device")
 	}
 	l3 := do(t, "list_next", a.code, a.aik, l[0], l[1], u64(now+2), nil, Pack(u16(2)), u16(1), u8(0))
 	q = a.query(a.aik, l[0])
-	q[7], q[8] = l3[0], l3[1]
+	q[8], q[9] = l3[0], l3[1]
 	id = do(t, "identity_verify", q...)
 	if r := fields(id[4]); len(r) != 1 || num(r[0]) != 2 {
 		t.Error("removed device not reported")
@@ -324,8 +324,8 @@ func testAccount(t *testing.T) {
 
 	record := func(id uint16) []byte { return do(t, "record_new", keys2, a.id, u16(id), u64(now))[0] }
 
-	// The last numbers that a skip can use, and the first that it cannot.
-	edge := func(version uint32, next uint16) (list, sig []byte) {
+	// A list whose numbers somebody has used up.
+	used := func(version uint32, next uint16) (list, sig []byte) {
 		key, err := account.KeyFromRecoveryCode(a.code)
 		if err != nil {
 			t.Fatal(err)
@@ -340,35 +340,40 @@ func testAccount(t *testing.T) {
 		}
 		return list, sig
 	}
-	for _, tc := range []struct {
-		version uint32
-		next    uint16
-		code    int
-	}{{1<<32 - 101, 65435, 0}, {1<<32 - 100, 2, CodeArgument}, {1, 65436, CodeArgument}, {1, 65500, CodeArgument}} {
-		raw, sig := edge(tc.version, tc.next)
-		if _, code := try("list_next", a.code, a.aik, raw, sig, u64(now), Pack(record(tc.next+99)), Pack(u16(1)), u16(tc.next+99), u8(1)); code != tc.code {
-			t.Errorf("skip from version %d, next id %d: %d, want %d", tc.version, tc.next, code, tc.code)
+	raw, sigUsed := used(1<<32-1, 65535)
+	if _, code := try("list_next", a.code, a.aik, raw, sigUsed, u64(now), nil, nil, u16(1), u8(0)); code != CodeNumbers {
+		t.Errorf("list after the last version: %d", code)
+	}
+	if _, code := try("list_next", a.code, a.aik, raw, sigUsed, u64(now), Pack(record(101)), Pack(u16(1)), u16(101), u8(1)); code != CodeNumbers {
+		t.Errorf("restore with used numbers: %d", code)
+	}
+	for change, want := range []int{CodeNumbers, CodeNumbers, CodeOK, CodeArgument} {
+		if r, code := try("device_id_new", raw, Pack(u16(2), u16(3)), u8(byte(change))); code != want || code == CodeOK && num(r[0]) != 4 {
+			t.Errorf("new device with used ids, change %d: %v, %d", change, r, code)
 		}
 	}
-	farList, farSig := edge(1002, 2)
-	far := a.query(a.aik, a.list)
-	far[7], far[8] = farList, farSig
+	if _, code := try("device_id_new", raw, Pack(u32(2)), u8(0)); code != CodeArgument {
+		t.Errorf("a seen id of 4 bytes: %d", code)
+	}
+	if id := num(do(t, "device_id_new", a.list, nil, u8(0))[0]); id != 2 {
+		t.Errorf("next device %d", id)
+	}
 
 	// Errors of identity_verify.
 	old := a.query(a.aik, l[0])
 	fork := do(t, "list_next", a.code, a.aik, first.list, first.listSig, u64(now+9), Pack(rec2), nil, u16(1), u8(0))
 	forked := a.query(a.aik, l[0])
-	forked[7], forked[8] = fork[0], fork[1]
+	forked[8], forked[9] = fork[0], fork[1]
 	badSig := a.query(nil, nil)
-	badSig[8] = bytes.Clone(badSig[8])
-	badSig[8][5]++
+	badSig[9] = bytes.Clone(badSig[9])
+	badSig[9][5]++
 	otherHost := a.query(nil, nil)
 	otherHost[1] = []byte("other.example.org")
 	for name, tc := range map[string]struct {
 		code int
 		in   [][]byte
 	}{
-		"older list": {CodeListOlder, old}, "jump": {CodeListJump, far}, "forked list": {CodeListFork, forked}, "bad signature": {CodeSignature, badSig},
+		"older list": {CodeListOlder, old}, "forked list": {CodeListFork, forked}, "bad signature": {CodeSignature, badSig},
 		"other key pinned": {CodeKeyChain, a.query(b.aik, nil)}, "damaged pin": {CodeState, a.query(a.aik[1:], nil)}, "pinned list alone": {CodeState, a.query(nil, a.list)}, "other host": {CodeRefused, otherHost},
 	} {
 		if _, code := try("identity_verify", tc.in...); code != tc.code {
@@ -380,12 +385,16 @@ func testAccount(t *testing.T) {
 		"no primary":             {a.code, a.aik, a.list, a.listSig, u64(now), nil, nil, u16(9), u8(0)},
 		"record of someone else": {a.code, a.aik, a.list, a.listSig, u64(now), Pack(b.record), nil, u16(1), u8(0)},
 		"wrong new id":           {a.code, a.aik, a.list, a.listSig, u64(now), Pack(a.record), nil, u16(1), u8(0)},
-		"restore without skip":   {a.code, a.aik, a.list, a.listSig, u64(now), Pack(rec2), Pack(u16(1)), u16(2), u8(0)},
-		"skip without a restore": {a.code, a.aik, a.list, a.listSig, u64(now), nil, nil, u16(1), u8(1)},
+		"restore as a change":    {a.code, a.aik, a.list, a.listSig, u64(now), Pack(rec2), Pack(u16(1)), u16(2), u8(0)},
+		"restore by the primary": {a.code, a.aik, a.list, a.listSig, u64(now), nil, nil, u16(1), u8(1)},
 		"old primary stays":      {a.code, a.aik, l[0], l[1], u64(now), nil, nil, u16(2), u8(1)},
-		"next id, not plus 99":   {a.code, a.aik, a.list, a.listSig, u64(now), Pack(rec2), Pack(u16(1)), u16(2), u8(1)},
-		"two new devices":        {a.code, a.aik, a.list, a.listSig, u64(now), Pack(record(100), record(101)), Pack(u16(1)), u16(101), u8(1)},
-		"skip of 2":              {a.code, a.aik, a.list, a.listSig, u64(now), Pack(record(101)), Pack(u16(1)), u16(101), u8(2)},
+		"next id in a restore":   {a.code, a.aik, a.list, a.listSig, u64(now), Pack(rec2), Pack(u16(1)), u16(2), u8(1)},
+		"new device, not ours":   {a.code, a.aik, l[0], l[1], u64(now), Pack(record(110)), Pack(u16(1)), u16(2), u8(1)},
+		"two new devices":        {a.code, a.aik, a.list, a.listSig, u64(now), Pack(record(110), record(111)), Pack(u16(1)), u16(111), u8(1)},
+		"reset with the old key": {a.code, a.aik, a.list, a.listSig, u64(now), Pack(record(110)), Pack(u16(1)), u16(110), u8(2)},
+		"new key, no reset":      {b.code, a.aik, a.list, a.listSig, u64(now), Pack(record(110)), Pack(u16(1)), u16(110), u8(1)},
+		"reset without a device": {b.code, a.aik, a.list, a.listSig, u64(now), nil, nil, u16(1), u8(2)},
+		"change of 3":            {a.code, a.aik, a.list, a.listSig, u64(now), nil, nil, u16(1), u8(3)},
 	} {
 		if _, code := try("list_next", in...); code != CodeArgument {
 			t.Errorf("list_next, %s: code %d", name, code)
@@ -408,18 +417,37 @@ func testAccount(t *testing.T) {
 	}
 	n := newUser(t, "ignored")
 	n.id = a.id
-	n.record = do(t, "record_new", n.keys, a.id, u16(2), u64(now))[0]
-	l = do(t, "list_next", n.code, a.aik, a.list, a.listSig, u64(now), Pack(n.record), Pack(u16(1)), u16(2), u8(0))
+	newID := do(t, "device_id_new", a.list, nil, u8(2))[0]
+	n.record = do(t, "record_new", n.keys, a.id, newID, u64(now))[0]
+	l = do(t, "list_next", n.code, a.aik, a.list, a.listSig, u64(now), Pack(n.record), Pack(u16(1)), newID, u8(2))
 	n.list, n.listSig = l[0], l[1]
 	r := do(t, "reset_sign", a.code, a.id, n.aik, n.list)
 	q = n.query(nil, nil)
-	q[6] = Pack(Pack(r...))
+	q[7] = Pack(Pack(r...))
 	if status(n.code, q) != 2 || status(a.code, q) != 1 || status(b.code, q) != 0 {
 		t.Error("recovery code after a reset")
 	}
 	q[3], q[4] = a.aik, a.list
 	if id := do(t, "identity_verify", q...); num(id[1]) != 1 || len(fields(id[4])) != 1 {
 		t.Error("the reset is not reported")
+	}
+
+	// Before the reset and after it, and a wrong answer about each side.
+	before, after := [][]byte{a.aik, nil, a.list, a.listSig}, [][]byte{n.aik, q[7], n.list, n.listSig}
+	for name, tc := range map[string]struct {
+		own, server [][]byte
+		code        int
+		want        uint64
+	}{
+		"server behind": {after, before, CodeOK, 2}, "server ahead": {before, after, CodeOK, 1}, "same": {after, after, CodeOK, 0},
+		"own state damaged": {[][]byte{n.aik, nil, n.list, n.listSig}, before, CodeState, 0},
+		"false answer":      {before, [][]byte{n.aik, nil, n.list, n.listSig}, CodeKeyChain, 0},
+		"bad signature":     {before, [][]byte{a.aik, nil, a.list, n.listSig}, CodeSignature, 0},
+	} {
+		r, code := try("account_compare", slices.Concat([][]byte{a.id}, tc.own, tc.server)...)
+		if code != tc.code || code == CodeOK && num(r[0]) != tc.want {
+			t.Errorf("compare, %s: %v, %d", name, r, code)
+		}
 	}
 
 	sig := do(t, "delete_sign", a.code, a.id, u64(now))[0]
@@ -724,7 +752,7 @@ func TestPinsFromGrant(t *testing.T) {
 		}
 	}
 	q := a.query(fp, u32(1))
-	q[7], q[8] = l[0], l[1]
+	q[8], q[9] = l[0], l[1]
 	if id := do(t, "identity_verify", q...); num(id[1]) != 0 || num(id[2]) != 1 {
 		t.Error("a newer list is not reported")
 	}
