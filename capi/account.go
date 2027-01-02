@@ -223,12 +223,15 @@ func selfNew(a *Args) ([][]byte, error) {
 	if err != nil {
 		return nil, err
 	}
-	ident := account.NewDeviceIdent(fp, r.DeviceID, account.RecordHash(record))
+	return [][]byte{packSelf(r.UserID, r.DeviceID, account.NewDeviceIdent(fp, r.DeviceID, account.RecordHash(record)), kb)}, nil
+}
+
+func packSelf(id account.UserID, deviceID uint16, ident account.DeviceIdent, keys []byte) []byte {
 	b := append(make([]byte, 0, selfSize), selfMagic)
-	b = append(b, r.UserID[:]...)
-	b = binary.BigEndian.AppendUint16(b, r.DeviceID)
+	b = append(b, id[:]...)
+	b = binary.BigEndian.AppendUint16(b, deviceID)
 	b = append(b, ident[:]...)
-	return [][]byte{withSum(append(b, kb...))}, nil
+	return withSum(append(b, keys...))
 }
 
 func signList(code []byte, l *account.List) ([][]byte, error) {

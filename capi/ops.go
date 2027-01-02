@@ -39,6 +39,17 @@ var Ops = map[string]Op{
 	"answer_due":       answerDue,
 	"next_generation":  nextGeneration,
 
+	"link_offer_new":   linkOfferNew,
+	"link_hello_open":  linkHelloOpen,
+	"link_grant_open":  linkGrantOpen,
+	"link_finish":      linkFinish,
+	"link_code_read":   linkCodeRead,
+	"link_offer_open":  linkOfferOpen,
+	"link_hello_new":   linkHelloNew,
+	"link_reveal_open": linkRevealOpen,
+	"link_record":      linkRecord,
+	"link_grant_new":   linkGrantNew,
+
 	"attachment_size":    attachmentSize,
 	"attachment_encrypt": attachmentEncrypt,
 	"attachment_decrypt": attachmentDecrypt,
