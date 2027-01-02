@@ -272,9 +272,15 @@ func listFirst(a *Args) ([][]byte, error) {
 
 // listNext makes the list after current: some devices go, some come, and one is
 // the primary. It serves linking, removing, refreshing, a restore and a reset.
+//
+// skip is for a device that did not hold the account key before: it cannot know
+// whether current is the newest list (§3.5). So the version and next_device_id
+// grow by RestoreStep, and a new device gets the last id below the new
+// next_device_id. That is every restore, and a reset from such a device.
 func listNext(a *Args) ([][]byte, error) {
 	code, curKey, raw, sig := a.recoveryCode(), a.Fixed(account.PublicKeySize), a.Bytes(), a.Bytes()
 	issued, add, remove, primary := a.u64(), a.List(), a.List(), a.u16()
+	skip := a.bool()
 	gone := map[uint16]bool{}
 	for _, r := range remove {
 		if len(r) != 2 {
@@ -300,6 +306,13 @@ func listNext(a *Args) ([][]byte, error) {
 	}
 	next := *cur
 	next.Version++
+	if skip {
+		if len(add) > 1 {
+			return nil, errArgument
+		}
+		next.Version += account.RestoreStep - 1
+		next.NextDeviceID += account.RestoreStep - uint16(len(add))
+	}
 	next.IssuedAt = issued
 	next.Entries = nil
 	for _, e := range cur.Entries {
@@ -318,7 +331,7 @@ func listNext(a *Args) ([][]byte, error) {
 	for i := range next.Entries {
 		next.Entries[i].Primary = next.Entries[i].DeviceID == primary
 	}
-	if cur.CheckNext(&next) != nil {
+	if cur.CheckUpdate(&next) != nil {
 		return nil, errArgument
 	}
 	key, err := account.KeyFromRecoveryCode(code)
@@ -328,7 +341,13 @@ func listNext(a *Args) ([][]byte, error) {
 	defer key.Wipe()
 	// Another key than the one that signed the current list: that is a reset,
 	// which leaves nothing but one new device (§3.6).
-	if !bytes.Equal(key.PublicKey(), curKey) && (len(next.Entries) != 1 || cur.Has(next.Entries[0].DeviceID)) {
+	if !bytes.Equal(key.PublicKey(), curKey) {
+		if len(next.Entries) != 1 || cur.Has(next.Entries[0].DeviceID) {
+			return nil, errArgument
+		}
+	} else if restore := primary != cur.Primary(); skip != restore || restore && next.Has(cur.Primary()) {
+		// With the same key, only a restore makes another device the primary,
+		// and the old primary goes with it.
 		return nil, errArgument
 	}
 	return signList(code, &next)

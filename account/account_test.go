@@ -303,13 +303,13 @@ func manyEntries(devices, suites int) []ListEntry {
 func TestListSuccession(t *testing.T) {
 	f := newFixture(t)
 	two, _, rec := f.addDevice(f.list)
-	if err := f.list.CheckNext(two); err != nil {
+	if err := f.list.CheckUpdate(two); err != nil {
 		t.Fatal(err)
 	}
 	three := *two
 	three.Version++
 	three.Entries = two.Entries[:1]
-	if err := two.CheckNext(&three); err != nil {
+	if err := two.CheckUpdate(&three); err != nil {
 		t.Fatalf("removing a device: %v", err)
 	}
 	if got := two.Removed(&three); len(got) != 1 || got[0] != 2 {
@@ -318,17 +318,14 @@ func TestListSuccession(t *testing.T) {
 
 	back := *two
 	back.Version = 4
-	if three.CheckNext(&back) == nil {
+	if three.CheckUpdate(&back) == nil {
 		t.Error("a removed device came back")
 	}
-	if err := f.list.CheckNext(f.list); err != ErrListOlder {
+	if err := f.list.CheckUpdate(f.list); err != ErrListOlder {
 		t.Errorf("same version: %v", err)
 	}
-	if err := f.list.CheckNext(&three); err != ErrListJump {
-		t.Errorf("version skipped on the server: %v", err)
-	}
 	if err := f.list.CheckUpdate(&three); err != nil {
-		t.Errorf("version skipped by a contact: %v", err)
+		t.Errorf("version skipped: %v", err)
 	}
 	far := *two
 	far.Version = 1 + MaxListJump
@@ -351,7 +348,7 @@ func TestListSuccession(t *testing.T) {
 	} {
 		l := *two
 		change(&l)
-		if f.list.CheckNext(&l) == nil {
+		if f.list.CheckUpdate(&l) == nil {
 			t.Errorf("%s: accepted", name)
 		}
 	}
@@ -359,6 +356,14 @@ func TestListSuccession(t *testing.T) {
 	raw, sig := f.signList(f.aik, two)
 	if _, devs, err := VerifyNextList(f.aik.PublicKey(), f.list, raw, sig, [][]byte{rec}); err != nil || len(devs) != 1 || devs[0].DeviceID != 2 {
 		t.Errorf("server: %v", err)
+	}
+	for version, want := range map[uint32]error{1 + MaxListJump: nil, 2 + MaxListJump: ErrListJump, 1: ErrListOlder} {
+		l := *two
+		l.Version = version
+		raw, sig := f.signList(f.aik, &l)
+		if _, _, err := VerifyNextList(f.aik.PublicKey(), f.list, raw, sig, [][]byte{rec}); err != want {
+			t.Errorf("version %d on the server: %v", version, err)
+		}
 	}
 	for name, recs := range map[string][][]byte{"no record": nil, "known record": {rec, f.record}, "twice": {rec, rec}, "wrong record": {f.record}} {
 		if _, _, err := VerifyNextList(f.aik.PublicKey(), f.list, raw, sig, recs); err == nil {

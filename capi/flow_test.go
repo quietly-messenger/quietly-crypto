@@ -97,35 +97,40 @@ func TestAccountLife(t *testing.T) {
 		t.Fatal(err)
 	}
 	code := a.code
-	device := func(key []byte) (record []byte, id uint16) {
+	device := func(key []byte, skip uint16) (record []byte, id uint16) {
 		keys := do(t, "device_new")[0]
-		id = uint16(num(do(t, "list_info", s.list)[4]))
+		id = uint16(num(do(t, "list_info", s.list)[4])) + 99*skip
 		record = do(t, "record_new", keys, s.id, u16(id), u64(now))[0]
 		do(t, "self_new", keys, key, record)
 		return record, id
 	}
-	next := func(code []byte, add, remove [][]byte, primary uint16) (list, sig []byte) {
+	next := func(code []byte, add, remove [][]byte, primary, skip uint16) (list, sig []byte) {
 		t.Helper()
-		l := do(t, "list_next", code, s.aik, s.list, s.sig, u64(now), Pack(add...), Pack(remove...), u16(primary))
+		before := s.current()
+		l := do(t, "list_next", code, s.aik, s.list, s.sig, u64(now), Pack(add...), Pack(remove...), u16(primary), u8(byte(skip)))
+		after, err := account.ParseList(l[0])
+		if err != nil || after.Version != before.Version+1+99*uint32(skip) || skip == 1 && after.NextDeviceID != before.NextDeviceID+100 {
+			t.Errorf("version %d, next id %d after %d, %d: %v", after.Version, after.NextDeviceID, before.Version, before.NextDeviceID, err)
+		}
 		return l[0], l[1]
 	}
 	put := func(add, remove [][]byte, primary uint16) {
 		t.Helper()
-		list, sig := next(code, add, remove, primary)
+		list, sig := next(code, add, remove, primary, 0)
 		_, added, err := account.VerifyNextList(s.aik, s.current(), list, sig, add)
 		s.accept(err, list, sig, added, add)
 	}
 	restore := func(add, remove [][]byte, primary uint16) {
 		t.Helper()
-		list, sig := next(code, add, remove, primary)
+		list, sig := next(code, add, remove, primary, 1)
 		_, added, err := account.VerifyRestore(s.aik, s.current(), list, sig, add, primary)
 		s.accept(err, list, sig, added, add)
 	}
 
-	rec2, _ := device(s.aik)
+	rec2, _ := device(s.aik, 0)
 	put([][]byte{rec2}, nil, 1)
 	s.seen("added 2", 0, "devices 1* 2 removed")
-	rec3, _ := device(s.aik)
+	rec3, _ := device(s.aik, 0)
 	put([][]byte{rec3}, nil, 1)
 	s.seen("added 3", 0, "devices 1* 2 3 removed")
 	put(nil, nil, 1)
@@ -136,19 +141,43 @@ func TestAccountLife(t *testing.T) {
 	if s.recovery(code) != 2 {
 		t.Error("the code is not current")
 	}
+	backup := *s
 	restore(nil, [][]byte{u16(1)}, 3)
 	s.seen("restore on the linked computer", 0, "devices 3* removed 1")
-	rec4, id := device(s.aik)
-	restore([][]byte{rec4}, [][]byte{u16(3)}, id)
-	s.seen("restore on a fresh installation", 0, "devices 4* removed 3")
+	rec203, id := device(s.aik, 1)
+	restore([][]byte{rec203}, [][]byte{u16(3)}, id)
+	s.seen("restore on a fresh installation", 0, "devices 203* removed 3")
+	rec204, _ := device(s.aik, 0)
+	put([][]byte{rec204}, nil, id)
+	s.seen("added 204", 0, "devices 203* 204 removed")
 
+	// The server is set back to a backup from before both restores (§14.2). The
+	// primary sends its current list again, and that names two devices which the
+	// server does not know any more.
+	now204 := s.list
+	if _, added, err := account.VerifyRestore(s.aik, backup.current(), s.list, s.sig, [][]byte{rec203, rec204}, 203); err != nil || len(added) != 2 {
+		t.Errorf("repair with the current list: %v", err)
+	}
+	put(nil, [][]byte{u16(204)}, id)
+	s.seen("removed 204", 0, "devices 203* removed 204")
+
+	// The first reset comes from the primary, the second one from a new phone.
+	type step struct {
+		key, list, sig, record []byte
+	}
+	var steps []step
+	newID := []uint16{205, 305}
 	for i := range 2 {
 		newCode := do(t, "code_new", u8(1))[0]
 		newKey := do(t, "account_key", newCode)[0]
-		rec, id := device(newKey)
-		old := id - 1
+		skip := uint16(i)
+		rec, id := device(newKey, skip)
+		old := s.current().Primary()
+		if id != newID[i] {
+			t.Fatalf("new device %d", id)
+		}
 		// Anything but one new device is no reset.
-		rec2, _ := device(newKey)
+		rec2, _ := device(newKey, skip)
 		extra := do(t, "record_new", do(t, "device_new")[0], s.id, u16(id+1), u64(now))[0]
 		for name, in := range map[string][]([][]byte){
 			"keeps the old device": {{rec}, nil},
@@ -159,11 +188,11 @@ func TestAccountLife(t *testing.T) {
 			if name == "adds none" {
 				primary = old
 			}
-			if _, c := try("list_next", newCode, s.aik, s.list, s.sig, u64(now), Pack(in[0]...), Pack(in[1]...), u16(primary)); c != CodeArgument {
+			if _, c := try("list_next", newCode, s.aik, s.list, s.sig, u64(now), Pack(in[0]...), Pack(in[1]...), u16(primary), u8(byte(skip))); c != CodeArgument {
 				t.Errorf("reset that %s: %d", name, c)
 			}
 		}
-		list, sig := next(newCode, [][]byte{rec}, [][]byte{u16(old)}, id)
+		list, sig := next(newCode, [][]byte{rec}, [][]byte{u16(old)}, id, skip)
 		st := do(t, "reset_sign", code, s.id, newKey, list)
 		reset := &account.SignedReset{Statement: st[0], Signature: st[1]}
 		_, d, err := account.VerifyReset(s.resets, s.aik, newKey, s.current(), reset, list, sig, rec)
@@ -172,19 +201,37 @@ func TestAccountLife(t *testing.T) {
 		}
 		s.accept(nil, list, sig, []*account.Device{d}, [][]byte{rec})
 		s.resets, s.aik = append(s.resets, *reset), newKey
+		steps = append(steps, step{newKey, list, sig, rec})
 		s.seen(fmt.Sprintf("reset %d", i+1), 1, fmt.Sprintf("devices %d* removed %d", id, old))
 		if s.recovery(code) != 1 || s.recovery(newCode) != 2 {
 			t.Errorf("recovery codes after reset %d", i+1)
 		}
 		// The old code signs nothing any more.
-		if _, c := try("list_next", code, s.aik, s.list, s.sig, u64(now), nil, nil, u16(id)); c != CodeArgument {
+		if _, c := try("list_next", code, s.aik, s.list, s.sig, u64(now), nil, nil, u16(id), u8(0)); c != CodeArgument {
 			t.Errorf("the old code signs a list: %d", c)
 		}
 		code = newCode
 	}
-	rec7, _ := device(s.aik)
-	put([][]byte{rec7}, nil, 6)
-	s.seen("added 7 after the resets", 0, "devices 6* 7 removed")
+	rec306, _ := device(s.aik, 0)
+	put([][]byte{rec306}, nil, 305)
+	s.seen("added 306 after the resets", 0, "devices 305* 306 removed")
+
+	// Set back once more: the resets in their order, then the current list.
+	for i, st := range steps {
+		_, d, err := account.VerifyReset(backup.resets, backup.aik, st.key, backup.current(), &s.resets[i], st.list, st.sig, st.record)
+		if err != nil {
+			t.Fatalf("repeated reset %d: %v", i+1, err)
+		}
+		backup.accept(nil, st.list, st.sig, []*account.Device{d}, [][]byte{st.record})
+		backup.resets, backup.aik = s.resets[:i+1], st.key
+	}
+	if _, added, err := account.VerifyNextList(s.aik, backup.current(), s.list, s.sig, [][]byte{rec306}); err != nil || len(added) != 1 {
+		t.Errorf("the current list after the repeated resets: %v", err)
+	}
+	// What was signed before never replaces what came later.
+	if _, _, err := account.VerifyNextList(s.aik, s.current(), now204, nil, nil); err == nil {
+		t.Error("an old list is accepted")
+	}
 
 	// A device that has missed both resets can check the deletion.
 	sig := do(t, "delete_sign", code, s.id, u64(now))[0]

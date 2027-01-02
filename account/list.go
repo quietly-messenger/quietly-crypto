@@ -15,8 +15,12 @@ import (
 const (
 	MaxDevices     = 5
 	MaxListEntries = 10
-	// MaxListJump is how many versions a contact's list may move at once.
+	// MaxListJump is how many versions a list may move at once.
 	MaxListJump = 1000
+	// RestoreStep is how much the version and next_device_id grow when the
+	// device that signs cannot know whether it has the newest list (§3.5). The
+	// server adds it to the versions of the tokens that a reset replaces (§3.6).
+	RestoreStep = 100
 
 	listFixedSize = 1 + 2 + 16 + 4 + 8 + 2 // everything before the username
 	listEntrySize = 2 + 1 + 2 + 32
@@ -34,7 +38,7 @@ type ListEntry struct {
 // that is not in it does not.
 type List struct {
 	UserID       UserID
-	Version      uint32 // grows by exactly 1
+	Version      uint32 // grows, normally by 1
 	IssuedAt     uint64 // Unix ms
 	NextDeviceID uint16 // never decreases
 	Username     string
@@ -210,20 +214,11 @@ func (l *List) Has(deviceID uint16) bool {
 	return false
 }
 
-// CheckNext checks that next may replace l on the server: exactly the next
-// version of the same account (§3.3). It does not check any signature.
-func (l *List) CheckNext(next *List) error {
-	if next.Version <= l.Version {
-		return ErrListOlder
-	}
-	if next.Version != l.Version+1 {
-		return ErrListJump
-	}
-	return l.checkSuccession(next)
-}
-
-// CheckUpdate checks that next is a newer list than l, as a contact's client
-// sees it: versions may have been missed, but at most MaxListJump of them.
+// CheckUpdate checks that next may follow l (§3.3), for the server and for a
+// contact's client alike. Versions may be skipped, but at most MaxListJump of
+// them: a contact may have missed some, a restore skips RestoreStep, and a
+// server that was set back to a backup has lost some. It does not check any
+// signature.
 func (l *List) CheckUpdate(next *List) error {
 	if next.Version <= l.Version {
 		return ErrListOlder

@@ -26,7 +26,8 @@ type New struct {
 }
 
 // NewOffer starts linking. keys are the keys of this new device, name is what
-// the other device shows, and host is the server of the account.
+// the other device shows, and host is the server of the account. Only the code
+// contains the name, so the server does not learn it.
 func NewOffer(keys *account.DeviceKeys, name, host string) (n *New, offer []byte, code *Code, err error) {
 	return newOffer(systemEntropy{}, keys, name, host)
 }
@@ -47,19 +48,17 @@ func newOffer(ent entropy, keys *account.DeviceKeys, name, host string) (n *New,
 	if n.lk, err = cryptocore.NewHybrid768Private(r[:96]); err != nil {
 		return nil, nil, nil, err
 	}
-	code = &Code{ID: [IDSize]byte(r[96:112]), Secret: [secretSize]byte(r[112:144]), Host: host}
+	code = &Code{ID: [IDSize]byte(r[96:112]), Secret: [secretSize]byte(r[112:144]), Host: host, Name: name}
 	n.secret = code.Secret
 	n.reveal = [RevealSize]byte(r[144:])
 	commitment := sha256.Sum256(n.reveal[:])
 
-	offer = make([]byte, 0, offerFixed+len(name))
+	offer = make([]byte, 0, offerSize)
 	offer = binary.BigEndian.AppendUint16(offer, quietly.SuiteV2)
 	offer = append(offer, n.lk.Public().Bytes()...)
 	offer = append(offer, keys.DSK.PublicKey()...)
 	offer = append(offer, keys.IDK.Public().Bytes()...)
 	offer = append(offer, commitment[:]...)
-	offer = append(offer, byte(len(name)))
-	offer = append(offer, name...)
 	code.OfferHash = offerHash(code.ID[:], offer)
 	n.offerHash = code.OfferHash
 	return n, offer, code, nil
@@ -127,15 +126,7 @@ func parseAccount(b []byte) (*Account, error) {
 		return nil, bad
 	}
 	a := &Account{UserID: account.UserID(b[:16]), Key: bytes.Clone(b[16:names])}
-	rest := b[names:]
-	for _, s := range []*string{&a.Username, &a.Host} {
-		if len(rest) < 1 || len(rest) < 1+int(rest[0]) {
-			return nil, bad
-		}
-		end := 1 + int(rest[0])
-		*s, rest = string(rest[1:end]), rest[end:]
-	}
-	if len(rest) != 0 || !account.ValidUsername(a.Username) || !account.ValidHost(a.Host) {
+	if !cutStrings(b[names:], &a.Username, &a.Host) || !account.ValidUsername(a.Username) || !account.ValidHost(a.Host) {
 		return nil, bad
 	}
 	return a, cryptocore.CheckCompositePublicKey(a.Key)

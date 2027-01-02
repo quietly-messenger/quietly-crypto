@@ -344,10 +344,10 @@ def check_link():
     link_id, secret, hello, reveal = (b64(v[k]) for k in ("link_id", "link_secret", "hello", "reveal"))
     name, user, host = (v[k].encode() for k in ("device_name", "username", "host"))
     offer = (b"\2\1" + lk.pub + Composite(keys[:64]).pub + Hybrid(keys[64:], 768).pub
-             + sha(reveal) + bytes([len(name)]) + name)
+             + sha(reveal))
     same("link offer", offer, b64(v["offer"]))
     offer_hash = LH("quietly/2 link-offer", link_id + offer)
-    same("link code", b"\2" + link_id + secret + offer_hash + bytes([len(host)]) + host, b64(v["code"]))
+    same("link code", b"\2" + link_id + secret + offer_hash + bytes([len(host)]) + host + bytes([len(name)]) + name, b64(v["code"]))
     e_pub, ct, nonce, sealed = hello[:32], hello[32:1120], hello[1120:1144], hello[1144:]
     k = KDF(lk.kem.decapsulate(ct) + dh(lk.x, e_pub) + secret, Z32, "quietly/2 link-grant",
             sha(e_pub + ct + lk.pub + offer_hash), 64)
