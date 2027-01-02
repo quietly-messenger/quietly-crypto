@@ -24,6 +24,13 @@
 // sealing and storing must happen under one lock or in one transaction. After
 // any error the session is unchanged.
 //
+// # Several sessions with one device
+//
+// Choose, AnswerDue and Evict decide for all sessions with one peer device. They
+// need a History, which the client stores next to them. What they cannot do is
+// the client's part: to hold content that is not confirmed, to send again, and
+// to limit answers (§5.5 to §5.7).
+//
 // A Session is not safe for concurrent use.
 package session
 
