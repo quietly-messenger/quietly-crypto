@@ -147,8 +147,13 @@ func VerifyIdentity(q *IdentityQuery) (*Identity, error) {
 	}
 	id.KeyChanged = pinned != nil && !bytes.Equal(pinned, q.Key)
 	id.ListChanged = q.PinnedVersion == 0 || q.PinnedKey != nil || list.Version != q.PinnedVersion
-	if q.PinnedKey == nil && list.Version < q.PinnedVersion {
-		return nil, ErrListOlder
+	if q.PinnedKey == nil && q.PinnedVersion != 0 {
+		if list.Version < q.PinnedVersion {
+			return nil, ErrListOlder
+		}
+		if list.Version-q.PinnedVersion > MaxListJump {
+			return nil, ErrListJump
+		}
 	}
 	if old != nil {
 		switch {
