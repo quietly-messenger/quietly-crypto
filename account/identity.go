@@ -156,15 +156,8 @@ func VerifyIdentity(q *IdentityQuery) (*Identity, error) {
 	id.ListChanged = q.PinnedVersion == 0 || q.PinnedKey != nil || list.Version != q.PinnedVersion
 	// Numbers and ids are compared only between lists under one account key
 	// (§3.3).
-	if !id.KeyChanged {
-		if q.PinnedKey == nil && list.Version < q.PinnedVersion {
-			return nil, ErrListOlder
-		}
-		for _, e := range list.Entries {
-			if slices.Contains(q.PinnedRemoved, e.DeviceID) {
-				return nil, malformed("device %d was removed before", e.DeviceID)
-			}
-		}
+	if q.PinnedKey == nil && !id.KeyChanged && list.Version < q.PinnedVersion {
+		return nil, ErrListOlder
 	}
 	if old != nil {
 		switch {
@@ -184,6 +177,15 @@ func VerifyIdentity(q *IdentityQuery) (*Identity, error) {
 				return nil, err
 			}
 			id.Removed = old.Removed(list)
+		}
+	}
+	// After the versions: an older list naturally has devices that were removed
+	// later, and the user is to hear that it is older.
+	if pinned != nil && !id.KeyChanged {
+		for _, e := range list.Entries {
+			if slices.Contains(q.PinnedRemoved, e.DeviceID) {
+				return nil, malformed("device %d was removed before", e.DeviceID)
+			}
 		}
 	}
 	for _, rec := range q.Records {

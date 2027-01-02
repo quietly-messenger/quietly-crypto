@@ -402,6 +402,35 @@ func TestRemovedWithOtherPins(t *testing.T) {
 	}
 }
 
+// An older list has the devices that were removed later. It is reported as older
+// and not as malformed.
+func TestRollbackWithRemovedDevice(t *testing.T) {
+	a := newFixture(t)
+	two, _, rec := a.addDevice(a.list)
+	three, fork := *a.list, *two
+	three.Version, fork.Version = 3, 3
+	raw3, _ := a.signList(a.aik, &three)
+	fp := must(AccountFingerprint(a.id, a.aik.PublicKey()))
+	for name, tc := range map[string]struct {
+		list *List
+		pin  func(*IdentityQuery)
+		want error
+	}{
+		"older list": {two, func(q *IdentityQuery) { q.PinnedKey, q.PinnedList = a.aik.PublicKey(), raw3 }, ErrListOlder},
+		"fork":       {&fork, func(q *IdentityQuery) { q.PinnedKey, q.PinnedList = a.aik.PublicKey(), raw3 }, ErrListFork},
+		"from grant": {two, func(q *IdentityQuery) { q.PinnedFingerprint, q.PinnedVersion = &fp, 3 }, ErrListOlder},
+		"no pin":     {two, func(q *IdentityQuery) {}, nil},
+	} {
+		q := a.query()
+		q.List, q.ListSig = a.signList(a.aik, tc.list)
+		q.Records, q.PinnedRemoved = [][]byte{a.record, rec}, []uint16{2}
+		tc.pin(q)
+		if _, err := VerifyIdentity(q); err != tc.want {
+			t.Errorf("%s: %v, want %v", name, err, tc.want)
+		}
+	}
+}
+
 func TestCompare(t *testing.T) {
 	a := newFixture(t)
 	b, ab := a.reset()
