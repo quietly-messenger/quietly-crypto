@@ -362,6 +362,21 @@ func TestPinnedFingerprint(t *testing.T) {
 	}
 }
 
+func TestPinnedVersionJump(t *testing.T) {
+	a := newFixture(t)
+	fp := must(AccountFingerprint(a.id, a.aik.PublicKey()))
+	for version, want := range map[uint32]error{5 + MaxListJump: nil, 6 + MaxListJump: ErrListJump, 1<<32 - 1: ErrListJump} {
+		l := *a.list
+		l.Version = version
+		q := a.query()
+		q.List, q.ListSig = a.signList(a.aik, &l)
+		q.PinnedFingerprint, q.PinnedVersion = &fp, 5
+		if _, err := VerifyIdentity(q); err != want {
+			t.Errorf("from version 5 to %d: %v", version, err)
+		}
+	}
+}
+
 func TestDeletionFromPin(t *testing.T) {
 	a := newFixture(t)
 	b, ab := a.reset()
@@ -379,8 +394,10 @@ func TestDeletionFromPin(t *testing.T) {
 		"after a reset, without chain": {pa, nil, sig(b.aik), ErrSignature},
 		"old key after a reset":        {pa, []SignedReset{*ab}, sig(a.aik), ErrSignature},
 		"by a stranger":                {pa, nil, sig(stranger), ErrSignature},
-		"stranger with a chain":        {pa, []SignedReset{*must(SignReset(stranger, a.id, b.aik.PublicKey(), a.raw))}, sig(b.aik), ErrKeyChain},
-		"no pin":                       {nil, nil, sig(a.aik), ErrPinned},
+		// The old key signs a second reset, beside the one that we have pinned.
+		"branch from a replaced key": {b.aik.PublicKey(), []SignedReset{*must(SignReset(a.aik, a.id, stranger.PublicKey(), a.raw))}, sig(stranger), ErrKeyChain},
+		"stranger with a chain":      {pa, []SignedReset{*must(SignReset(stranger, a.id, b.aik.PublicKey(), a.raw))}, sig(b.aik), ErrKeyChain},
+		"no pin":                     {nil, nil, sig(a.aik), ErrPinned},
 	} {
 		if err := VerifyDeletion(a.id, tc.pinned, tc.resets, testNow, tc.sig); err != tc.err {
 			t.Errorf("%s: %v, want %v", name, err, tc.err)
