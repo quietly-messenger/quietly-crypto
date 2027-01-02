@@ -2,6 +2,7 @@ package capi
 
 import (
 	"bytes"
+	"crypto/sha256"
 	"encoding/base64"
 	"encoding/binary"
 	"slices"
@@ -22,8 +23,13 @@ import (
 //
 // Both belong in the client's encrypted database.
 const (
-	selfSize = 1 + 16 + 2 + 32 + account.DeviceKeysSize
-	peerSize = 1 + 16 + 2 + 32 + cryptocore.Hybrid768PublicSize + account.PublicKeySize
+	selfSize = 1 + 16 + 2 + 32 + account.DeviceKeysSize + sumSize
+	peerSize = 1 + 16 + 2 + 32 + cryptocore.Hybrid768PublicSize + account.PublicKeySize + sumSize
+
+	// Both end with the first bytes of their SHA-256. Without it, a damaged
+	// self would make every message look as if it were not for this device, and
+	// the client would throw them away.
+	sumSize = 8
 
 	selfMagic = 0x51
 	peerMagic = 0x52
@@ -34,13 +40,33 @@ type self struct {
 	keys *account.DeviceKeys
 }
 
+func withSum(b []byte) []byte {
+	sum := sha256.Sum256(b)
+	return append(b, sum[:sumSize]...)
+}
+
+// stored reads a self or a peer without its checksum.
+func (a *Args) stored(size int, magic byte) []byte {
+	b := a.Fixed(size)
+	if a.bad || b[0] != magic {
+		a.bad = true
+		return nil
+	}
+	body := b[:size-sumSize]
+	if sum := sha256.Sum256(body); !bytes.Equal(sum[:sumSize], b[size-sumSize:]) {
+		a.broken = true
+		return nil
+	}
+	return body
+}
+
 func (a *Args) self() *self {
-	b := a.Fixed(selfSize)
-	if a.bad {
+	b := a.stored(selfSize, selfMagic)
+	if b == nil {
 		return nil
 	}
 	keys, err := account.NewDeviceKeys(b[51:])
-	if err != nil || b[0] != selfMagic {
+	if err != nil {
 		a.bad = true
 		return nil
 	}
@@ -56,17 +82,17 @@ func packPeer(d *account.Device) []byte {
 	b = binary.BigEndian.AppendUint16(b, d.DeviceID)
 	b = append(b, d.Ident[:]...)
 	b = append(b, d.IDK.Bytes()...)
-	return append(b, d.DSK...)
+	return withSum(append(b, d.DSK...))
 }
 
 func (a *Args) peer() *account.Device {
-	b := a.Fixed(peerSize)
-	if a.bad {
+	b := a.stored(peerSize, peerMagic)
+	if b == nil {
 		return nil
 	}
 	const dsk = 51 + cryptocore.Hybrid768PublicSize
 	idk, err := cryptocore.ParseHybrid768Public(b[51:dsk])
-	if err != nil || b[0] != peerMagic {
+	if err != nil {
 		a.bad = true
 		return nil
 	}
@@ -202,7 +228,7 @@ func selfNew(a *Args) ([][]byte, error) {
 	b = append(b, r.UserID[:]...)
 	b = binary.BigEndian.AppendUint16(b, r.DeviceID)
 	b = append(b, ident[:]...)
-	return [][]byte{append(b, kb...)}, nil
+	return [][]byte{withSum(append(b, kb...))}, nil
 }
 
 func signList(code []byte, l *account.List) ([][]byte, error) {
@@ -361,22 +387,43 @@ func deleteSign(a *Args) ([][]byte, error) {
 }
 
 func deleteVerify(a *Args) ([][]byte, error) {
-	aik, id, at, sig := a.Fixed(account.PublicKeySize), a.id(), a.u64(), a.Bytes()
+	pinned, resets := a.Fixed(account.PublicKeySize), a.resets()
+	id, at, sig := a.id(), a.u64(), a.Bytes()
 	if err := a.done(); err != nil {
 		return nil, err
 	}
-	return nil, account.VerifyDelete(aik, id, at, sig)
+	return nil, account.VerifyDeletion(id, pinned, resets, at, sig)
 }
 
+// identityQuery reads the question, the pins and the answer. A pin is either the
+// key and the list themselves, or what another own device passed on about them:
+// the fingerprint (32 bytes) and the version (4 bytes).
 func (a *Args) identityQuery() *account.IdentityQuery {
-	q := &account.IdentityQuery{
-		UserID: a.id(), Host: a.string(), Username: a.string(), PinnedKey: a.Optional(), PinnedList: a.Optional(), Key: a.Bytes(),
+	q := &account.IdentityQuery{UserID: a.id(), Host: a.string(), Username: a.string()}
+	key, list := a.Optional(), a.Optional()
+	if len(key) == len(account.Fingerprint{}) && (list == nil || len(list) == 4) {
+		q.PinnedFingerprint = (*account.Fingerprint)(key)
+		if list != nil {
+			q.PinnedVersion = binary.BigEndian.Uint32(list)
+		}
+	} else {
+		q.PinnedKey, q.PinnedList = key, list
 	}
-	a.records(2, func(r *Args) {
-		q.Resets = append(q.Resets, account.SignedReset{Statement: r.Bytes(), Signature: r.Bytes()})
-	})
-	q.List, q.ListSig, q.Records = a.Bytes(), a.Bytes(), a.List()
+	a.answer(q)
 	return q
+}
+
+// answer reads what the server says about an account.
+func (a *Args) answer(q *account.IdentityQuery) {
+	q.Key, q.Resets = a.Bytes(), a.resets()
+	q.List, q.ListSig, q.Records = a.Bytes(), a.Bytes(), a.List()
+}
+
+func (a *Args) resets() (out []account.SignedReset) {
+	a.records(2, func(r *Args) {
+		out = append(out, account.SignedReset{Statement: r.Bytes(), Signature: r.Bytes()})
+	})
+	return out
 }
 
 func identityFields(id *account.Identity, raw []byte) [][]byte {

@@ -222,6 +222,7 @@ func Unpack(b []byte) ([][]byte, bool) {
 type Args struct {
 	fields [][]byte
 	bad    bool
+	broken bool                  // a stored value is damaged
 	keys   []interface{ Wipe() } // parsed from the input, wiped after the call
 }
 
@@ -306,6 +307,9 @@ func (a *Args) done() error {
 	}
 	if a.bad {
 		return errArgument
+	}
+	if a.broken {
+		return errState
 	}
 	return nil
 }

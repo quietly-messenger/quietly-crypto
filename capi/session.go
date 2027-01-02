@@ -108,7 +108,7 @@ func envelopeOpen(a *Args) ([][]byte, error) {
 
 func (a *Args) envelope(self *self) *session.Envelope {
 	b := a.Bytes()
-	if a.bad {
+	if a.bad || self == nil {
 		return nil
 	}
 	e, err := session.ParseEnvelope(self.Self, slices.Clone(b))
@@ -221,7 +221,8 @@ func sessionMark(a *Args) ([][]byte, error) {
 const none = 1<<32 - 1
 
 func sessionChoose(a *Args) ([][]byte, error) {
-	infos, processing, now := a.infos(), a.u32(), a.u64()
+	infos, h := a.infos(), session.History{EverConfirmed: a.bool(), WaitingSinceMS: a.u64()}
+	processing, now := a.u32(), a.u64()
 	if err := a.done(); err != nil {
 		return nil, err
 	}
@@ -233,11 +234,11 @@ func sessionChoose(a *Args) ([][]byte, error) {
 		busy = int(processing)
 	}
 	at := uint32(none)
-	if i := session.Choose(infos, now); i >= 0 {
+	if i := session.Choose(infos, h, now); i >= 0 {
 		at = uint32(i)
 	}
 	var evict [][]byte
-	for _, i := range session.Evict(infos, now, busy) {
+	for _, i := range session.Evict(infos, h, now, busy) {
 		evict = append(evict, u32(uint32(i)))
 	}
 	return [][]byte{u32(at), Pack(evict...)}, nil
