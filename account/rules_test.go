@@ -117,9 +117,6 @@ func TestRestoreRules(t *testing.T) {
 	two, _, rec := a.addDevice(a.list)
 	two.Entries[0].Primary, two.Entries[1].Primary = false, true
 	raw, sig := a.signList(a.aik, two)
-	if _, err := check(raw, sig, rec); err == nil {
-		t.Error("the old primary stays linked after a restore")
-	}
 	three, _, rec3 := a.addDevice(two)
 	three.Version = 2
 	three.Entries = three.Entries[1:]
@@ -156,6 +153,51 @@ func TestRestoreRules(t *testing.T) {
 	}
 }
 
+// A server that was set back can hold a list that the owner's devices never saw.
+// The repair goes through all the same, or it would be tried for ever.
+func TestRepairOverAnUnknownList(t *testing.T) {
+	a := newFixture(t)
+	key := a.aik.PublicKey()
+	two, _, rec2 := a.addDevice(a.list)
+	// What the phone has: a restore made it 150, and 2 is still linked.
+	phone := must(GenerateDeviceKeys())
+	rec150 := must(phone.Record(a.id, 150, testNow))
+	current := *a.list
+	current.Version, current.NextDeviceID = 29_980_000, 151
+	current.Entries = []ListEntry{{DeviceID: 2, Suite: quietly.SuiteV2, RecordHash: RecordHash(rec2)},
+		{DeviceID: 150, Primary: true, Suite: quietly.SuiteV2, RecordHash: RecordHash(rec150)}}
+	raw, sig := a.signList(a.aik, &current)
+	higher, removed, promoted := *two, *a.list, *two
+	higher.Version, higher.NextDeviceID = 9, 219
+	removed.Version, removed.NextDeviceID = 9, 3
+	promoted.Entries = []ListEntry{two.Entries[1]}
+	promoted.Entries[0].Primary = true
+	for name, tc := range map[string]struct {
+		server  *List
+		stored  [][]byte
+		records [][]byte
+	}{
+		"another restore with higher ids": {&higher, [][]byte{a.record, rec2}, [][]byte{rec150}},
+		"an old phone removed device 2":   {&removed, [][]byte{a.record}, [][]byte{rec2, rec150}},
+		"device 2 was the primary":        {&promoted, [][]byte{rec2}, [][]byte{rec150}},
+	} {
+		r, err := VerifyRestore(&Restore{Key: key, Current: tc.server, Stored: tc.stored, List: raw, ListSig: sig, Records: tc.records})
+		if err != nil || r.Signer.DeviceID != 150 || len(r.Added) != len(tc.records) {
+			t.Errorf("%s: %v", name, err)
+		}
+	}
+	other := must(a.dev.Record(a.id, 2, testNow))
+	changed := *two
+	changed.Entries = []ListEntry{two.Entries[0], entryOf(2, other)}
+	if _, err := VerifyRestore(&Restore{Key: key, Current: &changed, Stored: [][]byte{a.record, other}, List: raw, ListSig: sig, Records: [][]byte{rec150}}); err == nil {
+		t.Error("a device with another record under the same key")
+	}
+}
+
+func entryOf(id uint16, record []byte) ListEntry {
+	return ListEntry{DeviceID: id, Suite: quietly.SuiteV2, RecordHash: RecordHash(record)}
+}
+
 // The server has the account as a and was set back. Since then there were two
 // resets, and a device was linked (§14.2).
 func TestRepair(t *testing.T) {
@@ -187,6 +229,13 @@ func TestRepair(t *testing.T) {
 	half.Chain, half.Key, half.Current, half.Resets = base.Resets[:1], b.aik.PublicKey(), b.list, base.Resets[1:]
 	if _, err := VerifyRestore(&half); err != nil {
 		t.Errorf("repair after the first reset: %v", err)
+	}
+
+	// A server that forgets to pass the stored chain.
+	forgot := half
+	forgot.Chain = nil
+	if _, err := VerifyRestore(&forgot); err != ErrKeyChain {
+		t.Errorf("repair without the stored chain: %v", err)
 	}
 
 	other := newFixture(t)
@@ -330,6 +379,29 @@ func TestContactRules(t *testing.T) {
 	}
 }
 
+// The ids count with every kind of pin.
+func TestRemovedWithOtherPins(t *testing.T) {
+	a := newFixture(t)
+	two, _, rec := a.addDevice(a.list)
+	fp := must(AccountFingerprint(a.id, a.aik.PublicKey()))
+	for name, pin := range map[string]func(*IdentityQuery){
+		"only a key":  func(q *IdentityQuery) { q.PinnedKey = a.aik.PublicKey() },
+		"fingerprint": func(q *IdentityQuery) { q.PinnedFingerprint, q.PinnedVersion = &fp, 1 },
+	} {
+		q := a.query()
+		q.List, q.ListSig = a.signList(a.aik, two)
+		q.Records = [][]byte{a.record, rec}
+		pin(q)
+		if _, err := VerifyIdentity(q); err != nil {
+			t.Errorf("%s: %v", name, err)
+		}
+		q.PinnedRemoved = []uint16{2}
+		if _, err := VerifyIdentity(q); err == nil {
+			t.Errorf("%s: a removed device came back", name)
+		}
+	}
+}
+
 func TestCompare(t *testing.T) {
 	a := newFixture(t)
 	b, ab := a.reset()
@@ -451,7 +523,7 @@ func TestNumbers(t *testing.T) {
 		"restore, versions used up":        {List{Version: 1 << 31, NextDeviceID: 20}, ChangeRestore, testNow, 0, ErrNumbers},
 		"restore, ids used up":             {List{NextDeviceID: 59802}, ChangeRestore, testNow, 0, ErrNumbers},
 		"link, ids used up":                {List{NextDeviceID: 65535}, ChangeOrdinary, testNow, 65535, ErrNumbers},
-		"restore with a broken clock":      {*l, ChangeRestore, 1 << 62, 0, ErrNumbers},
+		"restore with a broken clock":      {*l, ChangeRestore, 1 << 62, 0, nil},
 	} {
 		_, _, err := tc.l.NextNumbers(tc.c, tc.now, tc.device)
 		if err == nil || errors.Is(err, ErrNumbers) != (tc.want != nil) {
@@ -467,6 +539,13 @@ func TestNumbers(t *testing.T) {
 	}
 	if _, err := (&List{NextDeviceID: 65535}).NewDeviceID(ChangeOrdinary, nil); err != ErrNumbers {
 		t.Errorf("link, ids used up: %v", err)
+	}
+	all := make([]uint16, 1<<16)
+	for i := range all {
+		all[i] = uint16(i)
+	}
+	if _, err := (&List{NextDeviceID: 65535}).NewDeviceID(ChangeReset, all); err != ErrNumbers {
+		t.Errorf("reset, every id seen: %v", err)
 	}
 	used := &List{Version: 1<<32 - 1, NextDeviceID: 65535, Entries: l.Entries}
 	id, err := used.NewDeviceID(ChangeReset, []uint16{2, 4, 60000})
@@ -585,11 +664,11 @@ func TestNoLowerSuite(t *testing.T) {
 	high.Entries = append(bytesClone(high.Entries), ListEntry{DeviceID: 1, Primary: true, Suite: 0x0301})
 	next := *a.list
 	next.Version = 2
-	if high.CheckUpdate(&next, nil) == nil {
+	if high.CheckUpdate(&next) == nil {
 		t.Error("a device went back to a lower suite")
 	}
 	high.Version = 2
-	if err := a.list.CheckUpdate(&high, nil); err != nil {
+	if err := a.list.CheckUpdate(&high); err != nil {
 		t.Errorf("a device gained a suite: %v", err)
 	}
 	// The records of new devices must use the suite that we know.

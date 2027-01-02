@@ -3,6 +3,7 @@ package account
 import (
 	"bytes"
 	"encoding/binary"
+	"slices"
 
 	"github.com/quietly-messenger/quietly-crypto/cryptocore"
 	"github.com/quietly-messenger/quietly-crypto/quietly"
@@ -57,7 +58,8 @@ type IdentityQuery struct {
 	PinnedKey  []byte // nil for an account never seen before
 	PinnedList []byte // the stored list under PinnedKey, nil if there is none
 	// PinnedRemoved are the ids of all devices that this client has seen removed
-	// under PinnedKey. None of them may come back under that key.
+	// under the pinned key, whatever the kind of pin. None of them may come back
+	// under that key.
 	PinnedRemoved []uint16
 
 	// A device that was linked later knows its contacts only by what the grant
@@ -152,9 +154,17 @@ func VerifyIdentity(q *IdentityQuery) (*Identity, error) {
 	}
 	id.KeyChanged = pinned != nil && !bytes.Equal(pinned, q.Key)
 	id.ListChanged = q.PinnedVersion == 0 || q.PinnedKey != nil || list.Version != q.PinnedVersion
-	// Numbers are compared only between lists under one account key (§3.3).
-	if q.PinnedKey == nil && !id.KeyChanged && list.Version < q.PinnedVersion {
-		return nil, ErrListOlder
+	// Numbers and ids are compared only between lists under one account key
+	// (§3.3).
+	if !id.KeyChanged {
+		if q.PinnedKey == nil && list.Version < q.PinnedVersion {
+			return nil, ErrListOlder
+		}
+		for _, e := range list.Entries {
+			if slices.Contains(q.PinnedRemoved, e.DeviceID) {
+				return nil, malformed("device %d was removed before", e.DeviceID)
+			}
+		}
 	}
 	if old != nil {
 		switch {
@@ -170,7 +180,7 @@ func VerifyIdentity(q *IdentityQuery) (*Identity, error) {
 		case old.Version == list.Version:
 			return nil, ErrListFork
 		default:
-			if err := old.CheckUpdate(list, q.PinnedRemoved); err != nil {
+			if err := old.CheckUpdate(list); err != nil {
 				return nil, err
 			}
 			id.Removed = old.Removed(list)

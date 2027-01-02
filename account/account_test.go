@@ -539,10 +539,6 @@ func TestServerRules(t *testing.T) {
 	if r, err := restore(raw4, sig4, rec3); err != nil || r.Signer.DeviceID != 3 || len(r.Added) != 1 {
 		t.Errorf("restore on a fresh installation: %v", err)
 	}
-	if _, err := VerifyRestore(&Restore{Key: f.aik.PublicKey(), Current: f.list, Stored: [][]byte{f.record}, List: raw2, ListSig: sig2, Records: [][]byte{rec2}}); err == nil {
-		t.Error("restore that keeps the old primary accepted")
-	}
-
 	n, stmt := f.reset()
 	pub, npub := f.aik.PublicKey(), n.aik.PublicKey()
 	if _, d, err := VerifyReset(nil, pub, npub, f.list, stmt, n.raw, n.sig, n.record); err != nil || d.DeviceID != 2 {

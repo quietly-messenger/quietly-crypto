@@ -4,7 +4,6 @@ import (
 	"crypto/sha256"
 	"encoding/base64"
 	"encoding/binary"
-	"slices"
 	"strconv"
 	"strings"
 
@@ -214,7 +213,7 @@ func (l *List) Has(deviceID uint16) bool {
 // version may jump by any amount: whoever restores does not know the newest one,
 // and a server that was set back has lost some. It does not check any signature.
 func (l *List) CheckNext(next *List) error {
-	if err := l.CheckUpdate(next, nil); err != nil {
+	if err := l.CheckUpdate(next); err != nil {
 		return err
 	}
 	if next.NextDeviceID < l.NextDeviceID {
@@ -229,12 +228,11 @@ func (l *List) CheckNext(next *List) error {
 }
 
 // CheckUpdate checks that next is a newer list than l as a contact's client sees
-// it (§3.3): the names do not change, a device keeps its record and does not go
-// back to a lower suite (§15), and no device comes back that this client has
-// seen removed under the same account key. Unlike the server, a contact does
-// not refuse other numbers: after the server was set back, an honest restore
-// can look odd.
-func (l *List) CheckUpdate(next *List, removed []uint16) error {
+// it (§3.3): the names do not change, and a device keeps its record and does not
+// go back to a lower suite (§15). Unlike CheckNext it does not refuse odd
+// numbers: after the server was set back, an honest restore can look so.
+// VerifyIdentity refuses a device that the client has seen removed.
+func (l *List) CheckUpdate(next *List) error {
 	if err := l.checkNames(next); err != nil {
 		return err
 	}
@@ -242,9 +240,6 @@ func (l *List) CheckUpdate(next *List, removed []uint16) error {
 		return ErrListOlder
 	}
 	for _, e := range next.Entries {
-		if slices.Contains(removed, e.DeviceID) {
-			return malformed("device %d was removed before", e.DeviceID)
-		}
 		for _, old := range l.Entries {
 			if old.DeviceID == e.DeviceID && old.Suite == e.Suite && old.RecordHash != e.RecordHash {
 				return malformed("the record of device %d changed", e.DeviceID)

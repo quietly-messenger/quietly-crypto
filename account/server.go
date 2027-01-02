@@ -141,10 +141,21 @@ type Restored struct {
 }
 
 // VerifyRestore checks a restore. A repetition of a request whose key and list
-// are the stored ones is a success that changes nothing; decide that first.
+// are the stored ones is a success that changes nothing; decide that first, but
+// not before the request's signature verified under the stored primary device.
+// The manifest in the request is not checked here: VerifyManifest.
 func VerifyRestore(r *Restore) (*Restored, error) {
 	out := &Restored{Key: r.Key, KeyChanged: len(r.Resets) > 0}
 	if out.KeyChanged {
+		// The chain is checked from the stored key on. That it is whole is
+		// checked here, or keys from before could come back unnoticed.
+		first, err := ParseReset(slices.Concat(r.Chain, r.Resets)[0].Statement)
+		if err != nil {
+			return nil, err
+		}
+		if id, err := DeriveUserID(first.OldKey); err != nil || id != r.Current.UserID {
+			return nil, ErrKeyChain
+		}
 		var last *Reset
 		for i := range r.Resets {
 			s, err := ParseReset(r.Resets[i].Statement)
@@ -174,11 +185,11 @@ func VerifyRestore(r *Restore) (*Restored, error) {
 		}
 		known = &List{}
 	} else {
-		if err := r.Current.CheckNext(out.List); err != nil {
+		// Not CheckNext: after the server was set back, its list can be one that
+		// the owner's devices never saw, with other ids and another primary. An
+		// honest repair would then be refused for good.
+		if err := r.Current.CheckUpdate(out.List); err != nil {
 			return nil, err
-		}
-		if out.List.Has(r.Current.Primary()) {
-			return nil, malformed("a restore must replace the primary device")
 		}
 	}
 	if out.Added, err = addedDevices(out.Key, known, out.List, r.Records); err != nil {
@@ -210,7 +221,8 @@ func VerifyRestore(r *Restore) (*Restored, error) {
 // Version and device ids are not compared with the current list: somebody who
 // had the old key may have used them up, and the reset is the way out. A
 // repetition of the stored reset is a success that changes nothing; decide that
-// first.
+// first, but not before the request's signature verified. The manifest in the
+// request is not checked here: VerifyManifest.
 //
 // chain are all earlier resets of the account. Clients refuse a chain with a
 // repeated key or with more than MaxResets statements, and statements are kept

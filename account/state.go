@@ -143,7 +143,9 @@ func (l *List) NewDeviceID(c Change, seen []uint16) (uint16, error) {
 	case c == ChangeReset:
 		id := uint16(1)
 		for l.Has(id) || slices.Contains(seen, id) {
-			id++
+			if id++; id == 0xffff {
+				return 0, ErrNumbers
+			}
 		}
 		return id, nil
 	}
@@ -170,8 +172,8 @@ func (l *List) NextNumbers(c Change, nowMS uint64, device uint16) (version uint3
 	if c == ChangeReset {
 		v = minutes // nobody compares it with the old key's list
 	}
-	if minutes == 0 {
-		return 0, 0, malformed("no time")
+	if minutes == 0 || minutes > maxListVersion {
+		return 0, 0, malformed("the clock is wrong")
 	}
 	if v = max(v, minutes); v > maxListVersion {
 		return 0, 0, ErrNumbers
